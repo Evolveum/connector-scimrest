@@ -48,8 +48,12 @@ public class ScimGroupToConnectorObjectReference implements JsonValueMapping {
         if (value instanceof ObjectNode remote) {
             var builder = new ConnectorObjectBuilder();
             builder.setObjectClass(referencedObjectClass);
-            builder.setUid(remote.get("value").asText());
-            builder.setName(remote.get("display").asText());
+            var uid = ScimReferenceValues.textOf(remote, "value", true);
+            // A ConnectorObject requires a Name; when the server omits 'display', fall back to the
+            // uid so the reference is still valid (and its name is at least an identifier).
+            var name = ScimReferenceValues.textOf(remote, "display", false);
+            builder.setUid(uid);
+            builder.setName(name != null ? name : uid);
             return new ConnectorObjectReference(builder.build());
         }
         throw new IllegalArgumentException(

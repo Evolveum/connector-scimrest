@@ -110,6 +110,7 @@ public class ScimMembershipReferenceRule implements ScimAttributeMappingRule {
         }
         reference.role(AttributeInfo.RoleInReference.OBJECT);
         reference.subtype("_User_Group_Membership");
-        attribute.scim().implementation(new ScimMemberToConnectorObjectReference(contextLookup));
+        attribute.scim().implementation(
+                new ScimMemberToConnectorObjectReference(contextLookup, userOc == null ? null : new ObjectClass(userOc)));
     }
 }
