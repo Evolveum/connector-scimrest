@@ -16,6 +16,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -94,6 +96,20 @@ public class ScimAttributeMapping extends JsonAttributeMapping {
     }
 
     /**
+     * Converts the given attribute's ConnId values to their SCIM wire (JSON) representation;
+     * an attribute without values contributes nothing.
+     */
+    private List<JsonNode> wireValues(Attribute attribute) {
+        var values = attribute.getValue();
+        if (values == null) {
+            return List.of();
+        }
+        return values.stream()
+                .map(valueMapping::toWireValue)
+                .toList();
+    }
+
+    /**
      * Converts ConnId attribute values to their SCIM wire (JSON) representation.
      *
      * <p>All navigation happens on the wire shape (see {@link #effectivePath()}: a leading SCIM
@@ -113,9 +129,7 @@ public class ScimAttributeMapping extends JsonAttributeMapping {
         }
         var filterIndex = indexOfFirstValueFilter(effective);
         if (filterIndex >= 0 && isFilterEntryFieldShape(effective, filterIndex)) {
-            var values = attribute.getValue().stream()
-                    .map(valueMapping::toWireValue)
-                    .toList();
+            var values = wireValues(attribute);
             if (!values.isEmpty()) {
                 writeFiltered(parent, effective, filterIndex, values);
             }
@@ -198,10 +212,41 @@ public class ScimAttributeMapping extends JsonAttributeMapping {
         entry.set(fieldName, values.size() == 1 ? values.getFirst() : root.arrayNode().addAll(values));
     }
 
-    /** Stamps the discriminator keys of the filter onto a freshly created array entry. */
+    /**
+     * Stamps the discriminator keys of the filter onto a freshly created array entry, keeping
+     * the JSON type of each filter value — the target validates the entry against the attribute
+     * schema, so a boolean discriminator (e.g. {@code primary eq true}) must be written as a
+     * JSON boolean, not the string {@code "true"}.
+     */
     private static void populateFilterKeys(ObjectNode entry, AttributePath.SimpleValueFilter filter) {
         for (var keyValue : filter.keyValues().entrySet()) {
-            entry.put(keyValue.getKey(), keyValue.getValue() instanceof String s ? s : String.valueOf(keyValue.getValue()));
+            putFilterValue(entry, keyValue.getKey(), keyValue.getValue());
+        }
+    }
+
+    private static void putFilterValue(ObjectNode entry, String key, Object value) {
+        if (value == null) {
+            entry.putNull(key);
+        } else if (value instanceof String s) {
+            entry.put(key, s);
+        } else if (value instanceof Boolean b) {
+            entry.put(key, b);
+        } else if (value instanceof Integer i) {
+            entry.put(key, i);
+        } else if (value instanceof Long l) {
+            entry.put(key, l);
+        } else if (value instanceof Float f) {
+            entry.put(key, f);
+        } else if (value instanceof Double d) {
+            entry.put(key, d);
+        } else if (value instanceof BigInteger bigInteger) {
+            entry.put(key, bigInteger);
+        } else if (value instanceof BigDecimal bigDecimal) {
+            entry.put(key, bigDecimal);
+        } else if (value instanceof Number n) {
+            entry.put(key, n.toString());
+        } else {
+            entry.put(key, String.valueOf(value));
         }
     }
 
@@ -211,9 +256,7 @@ public class ScimAttributeMapping extends JsonAttributeMapping {
      * the base cannot navigate when it carries a leading {@link AttributePath.Extension} component.
      */
     private void writeStructural(ObjectNode parent, AttributePath path, Attribute attribute) {
-        var values = attribute.getValue().stream()
-                .map(valueMapping::toWireValue)
-                .toList();
+        var values = wireValues(attribute);
         if (values.isEmpty()) {
             return;
         }

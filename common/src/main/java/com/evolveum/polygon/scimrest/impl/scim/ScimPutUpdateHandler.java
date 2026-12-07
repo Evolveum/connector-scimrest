@@ -14,12 +14,8 @@ import com.unboundid.scim2.common.GenericScimResource;
 import com.unboundid.scim2.common.exceptions.ScimException;
 import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.objects.*;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -69,9 +65,10 @@ public class ScimPutUpdateHandler extends AbstractScimUpdateHandler {
             Attribute beforeAttr = before != null ? before.getAttributeByName(delta.getName()) : null;
             Attribute base = beforeAttr != null ? beforeAttr : AttributeBuilder.build(delta.getName());
             Attribute updated = delta.applyTo(base);
-            List<Object> values = updated.getValue() != null ? updated.getValue() : List.of();
-            JsonNode value = ScimPatchOperations.toValueNode(mapping.wireValues(values));
-            setAtPath(root, mapping.scimPath(), value);
+            // Write through the same mapping as create: the SCIM path may carry a value filter
+            // (e.g. emails[primary eq true].value), and only the mapping knows how to write the
+            // value into the selected array entry with the filter's discriminator keys.
+            mapping.toJsonNode(updated, root);
         }
 
         // RFC 7643/7644 requires the schemas attribute on a PUT (full replacement) body; it is not
@@ -84,23 +81,5 @@ public class ScimPutUpdateHandler extends AbstractScimUpdateHandler {
                 deltas.stream().map(AttributeDelta::getName).toList(), objectClass));
 
         return scimResource;
-    }
-
-    /** Sets {@code value} at the (possibly nested, dot-separated) SCIM path under {@code root}. */
-    private static void setAtPath(ObjectNode root, String scimPath, JsonNode value) {
-        var parts = scimPath.split("\\.");
-        ObjectNode current = root;
-        for (int i = 0; i < parts.length - 1; i++) {
-            JsonNode next = current.get(parts[i]);
-            ObjectNode child;
-            if (next instanceof ObjectNode objectNode) {
-                child = objectNode;
-            } else {
-                child = JsonNodeFactory.instance.objectNode();
-                current.set(parts[i], child);
-            }
-            current = child;
-        }
-        current.set(parts[parts.length - 1], value);
     }
 }
