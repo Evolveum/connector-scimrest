@@ -55,6 +55,7 @@ import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public class ScimContext implements RetrievableContext {
 
@@ -148,24 +149,101 @@ public class ScimContext implements RetrievableContext {
                 this.providerConfig = null;
             }
         }
-        for (var schema : fetchDiscoveryList(ApiConstants.SCHEMAS_ENDPOINT, SchemaResource.class)) {
-            schemas.put(schema.getId(), schema);
-        }
 
-        for (var resource : fetchDiscoveryList(ApiConstants.RESOURCE_TYPES_ENDPOINT, ResourceTypeResource.class)) {
-            var primary = schemas.get(resource.getSchema().toString());
-            var extensions = new HashMap<String, SchemaResource>();
-            var relativeEndpoint = relativeEndpoint(resource.getEndpoint());
-            var schemaExtensions = resource.getSchemaExtensions();
-            if (schemaExtensions != null) {
-                for (var ext : schemaExtensions) {
-                    extensions.put(ext.getSchema().toString(), schemas.get(ext.getSchema().toString()));
-                }
+        var schemasUri = configuration.getScimBaseUrl() + "/" + ApiConstants.SCHEMAS_ENDPOINT;
+        Map<String, SchemaResource> discoveredSchemas;
+        try {
+            var discovered = fetchDiscoveryList(ApiConstants.SCHEMAS_ENDPOINT, SchemaResource.class);
+            if (discovered.isEmpty()) {
+                // The /Schemas endpoint does not exist — the SCIM base URL is misconfigured
+                // (retries will not fix it).
+                throw new ConfigurationException(
+                        "SCIM discovery failed: " + schemasUri + " returned 404 — check the SCIM base URL");
             }
-            // SCIM ResourceType.id is optional and Keycloak omits it, so getId() is null for every
-            // resource and collapses them into one map entry. The name is required and unique.
-            resources.put(resource.getName(), new ScimResourceContext(resource, relativeEndpoint, primary, extensions));
+            discoveredSchemas = new HashMap<>();
+            for (var schema : discovered.get()) {
+                discoveredSchemas.put(schema.getId(), schema);
+            }
+        } catch (ScimSchemaParseException e) {
+            // The server answered, but its schemas are non-conformant beyond salvage (even after
+            // the lenient normalization) — log it and let the connector run on the standard
+            // RFC 7643 core schemas instead of failing the whole initialization
+            // (see work package 13625).
+            LOG.error("Failed to parse SCIM schemas from {0} — falling back to the standard RFC 7643 core schemas: {1}",
+                    e.requestUri(), HttpExceptionMapper.causeMessage(e.getCause()), e);
+            installStandardFallback();
+            return;
         }
+        this.schemas = discoveredSchemas;
+
+        var resourceTypesUri = configuration.getScimBaseUrl() + "/" + ApiConstants.RESOURCE_TYPES_ENDPOINT;
+        try {
+            var resourceTypes = fetchDiscoveryList(ApiConstants.RESOURCE_TYPES_ENDPOINT, ResourceTypeResource.class);
+            if (resourceTypes.isEmpty()) {
+                // /ResourceTypes is required by RFC 7644, but not every server implements it —
+                // assume the standard core resources (User, Group) rather than failing the
+                // connector; keep the successfully parsed schemas.
+                LOG.warn("SCIM discovery: {0} returned 404 — assuming the standard core resources (User, Group)",
+                        resourceTypesUri);
+                addStandardResourceTypes(this.schemas);
+                return;
+            }
+            for (var resource : resourceTypes.get()) {
+                var primary = schemas.get(resource.getSchema().toString());
+                var extensions = new HashMap<String, SchemaResource>();
+                var relativeEndpoint = relativeEndpoint(resource.getEndpoint());
+                var schemaExtensions = resource.getSchemaExtensions();
+                if (schemaExtensions != null) {
+                    for (var ext : schemaExtensions) {
+                        extensions.put(ext.getSchema().toString(), schemas.get(ext.getSchema().toString()));
+                    }
+                }
+                // SCIM ResourceType.id is optional and Keycloak omits it, so getId() is null for every
+                // resource and collapses them into one map entry. The name is required and unique.
+                resources.put(resource.getName(), new ScimResourceContext(resource, relativeEndpoint, primary, extensions));
+            }
+        } catch (ScimSchemaParseException e) {
+            // Same as for /Schemas — a non-conformant document degrades to the standard core
+            // schemas instead of breaking initialization.
+            LOG.error("Failed to parse SCIM resource types from {0} — falling back to the standard RFC 7643 core schemas: {1}",
+                    e.requestUri(), HttpExceptionMapper.causeMessage(e.getCause()), e);
+            installStandardFallback();
+            return;
+        }
+    }
+
+    /**
+     * Discards whatever discovery produced and installs the standard RFC 7643 core schemas with
+     * the standard {@code User → /Users} and {@code Group → /Groups} resource types.
+     */
+    private void installStandardFallback() {
+        this.schemas = new HashMap<>(ScimStandardSchemas.all());
+        addStandardResourceTypes(this.schemas);
+    }
+
+    /**
+     * Registers the standard core resource types ({@code User → /Users}, {@code Group → /Groups})
+     * against the given schemas, filling in the standard core schema when a URN is missing from
+     * them. Used both by the full fallback and when only {@code /ResourceTypes} is unavailable.
+     */
+    private void addStandardResourceTypes(Map<String, SchemaResource> schemas) {
+        schemas.computeIfAbsent(ScimCoreSchemaUrns.USER_SCHEMA_URN, k -> ScimStandardSchemas.user());
+        schemas.computeIfAbsent(ScimCoreSchemaUrns.GROUP_SCHEMA_URN, k -> ScimStandardSchemas.group());
+        for (var resourceType : ScimStandardSchemas.resourceTypes()) {
+            resources.put(resourceType.getName(), new ScimResourceContext(resourceType,
+                    relativeEndpoint(resourceType.getEndpoint()),
+                    schemas.get(resourceType.getSchema().toString()), new HashMap<>()));
+        }
+    }
+
+    /** The first {@code type} in {@code e}'s cause chain (Jersey wraps filter exceptions), or {@code null}. */
+    private static <T> T findCause(Throwable e, Class<T> type) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (type.isInstance(t)) {
+                return type.cast(t);
+            }
+        }
+        return null;
     }
 
     /**
@@ -177,30 +255,51 @@ public class ScimContext implements RetrievableContext {
      *
      * <p>Only failures of the fetch/parse itself are mapped here — never a failure in code
      * correlating the results afterward (in {@link #initialize()}), which must surface as its own
-     * exception rather than being disguised as a SCIM failure.</p>
+     * exception rather than being disguised as a SCIM failure:</p>
+     * <ul>
+     *   <li>a 404 answers {@code Optional.empty()} — the endpoint is missing; the caller decides
+     *       whether that is a misconfiguration ({@code /Schemas}) or a fallback trigger
+     *       ({@code /ResourceTypes});</li>
+     *   <li>a fetchable response that cannot be parsed (even after
+     *       {@link ScimSchemaDefaultsFilter}) throws {@link ScimSchemaParseException} — a data
+     *       problem the caller can degrade from, distinct from the transport errors mapped to ICF
+     *       types below.</li>
+     * </ul>
      */
-    private <T> ListResponse<T> fetchDiscoveryList(String path, Class<T> itemClass) {
+    private <T> Optional<ListResponse<T>> fetchDiscoveryList(String path, Class<T> itemClass) {
         var target = httpClient.target(configuration.getScimBaseUrl()).path(path);
+        String json;
         try {
-            var json = target.request(ScimService.MEDIA_TYPE_SCIM_TYPE, MediaType.APPLICATION_JSON_TYPE).get(String.class);
+            json = target.request(ScimService.MEDIA_TYPE_SCIM_TYPE, MediaType.APPLICATION_JSON_TYPE).get(String.class);
+        } catch (Exception e) {
+            // The client response filters throw inside Jersey's response processing, which wraps
+            // them in a ProcessingException — the typed error must be recovered from the cause
+            // chain.
+            var httpError = findCause(e, ScimHttpErrorException.class);
+            if (httpError != null) {
+                if (httpError.status() == 404) {
+                    // The endpoint does not exist — the caller decides whether that is a
+                    // misconfiguration (/Schemas) or a fallback trigger (/ResourceTypes).
+                    return Optional.empty();
+                }
+                // 401/403 -> InvalidCredentialException/PermissionDeniedException, 5xx -> transient,
+                // with the server's RFC 7644 detail in the message.
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.GET, null);
+            }
+            if (e instanceof ConnectorException icf) {
+                // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
+                throw icf;
+            }
+            throw ScimExceptionMapper.mapFailure(e, target.getUri().toString());
+        }
+        try {
             var reader = JsonUtils.getObjectReader();
             var listType = reader.typeFactory().constructParametricType(ListResponse.class, itemClass);
-            return reader.forType(listType).readValue(json);
-        } catch (ScimHttpErrorException e) {
-            if (e.status() == 404) {
-                // The /Schemas or /ResourceTypes endpoint does not exist — the SCIM base URL
-                // is misconfigured (retries will not fix it).
-                throw new ConfigurationException(
-                        "SCIM discovery failed: " + e.requestUri() + " returned 404 — check the SCIM base URL", e);
-            }
-            // 401/403 -> InvalidCredentialException/PermissionDeniedException, 5xx -> transient,
-            // with the server's RFC 7644 detail in the message.
-            throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.GET, null);
-        } catch (ConnectorException e) {
-            // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
-            throw e;
+            return Optional.of(reader.forType(listType).readValue(json));
         } catch (Exception e) {
-            throw ScimExceptionMapper.mapFailure(e, target.getUri().toString());
+            // Any failure here is the response data, not the transport: the body was received
+            // (a 2xx) and rejected by the typed parse — a non-conformant discovery document.
+            throw new ScimSchemaParseException(target.getUri().toString(), e);
         }
     }
 
