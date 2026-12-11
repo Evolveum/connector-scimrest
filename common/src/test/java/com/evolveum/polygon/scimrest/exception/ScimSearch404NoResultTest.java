@@ -250,13 +250,11 @@ public class ScimSearch404NoResultTest extends AbstractScimTest {
     }
 
     /**
-     * Known follow-up — the same Jersey-wrapping root cause on the <i>list</i> search path is
-     * not fixed yet: a 404 from the list endpoint currently surfaces as a generic
-     * {@code ConnectorException} instead of the designed
-     * {@code ConfigurationException} ("Search endpoint returned 404 (check the endpoint
-     * path)"). Enabled once that path's catch is fixed the same way.
+     * The 404 rule is by-id only: a 404 from the <i>list</i> endpoint is still reported as a
+     * misconfiguration ({@code ConfigurationException}, "Search endpoint returned 404 (check
+     * the endpoint path)") — the endpoint path (or base URL) is wrong, not merely the object.
      */
-    @Test(enabled = false)
+    @Test
     public void listSearch404ReportsConfigurationException() {
         wireMockServer.stubFor(get(urlEqualTo(USERS_ENDPOINT))
                 .willReturn(aResponse().withStatus(404)

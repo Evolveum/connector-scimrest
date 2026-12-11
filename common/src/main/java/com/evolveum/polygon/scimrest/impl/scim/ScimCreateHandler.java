@@ -54,14 +54,19 @@ public class ScimCreateHandler implements CreateOperationHandler {
         try {
             created = context.scimClient().createRequest(resource.relativeEndpoint(), scimResource)
                     .invoke(GenericScimResource.class);
-        } catch (ScimHttpErrorException e) {
-            // HTTP error — 409 is a unique-key conflict (discovery), 401/403 credential
-            // errors, 5xx transient; the server's RFC 7644 detail is carried into the message.
-            throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.CREATE, null);
-        } catch (ConnectorException e) {
-            // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
-            throw e;
         } catch (Exception e) {
+            // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
+            // ProcessingException, so the typed error must be recovered from the cause chain.
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                // 409 is a unique-key conflict (discovery), 401/403 credential errors,
+                // 5xx transient; the server's RFC 7644 detail is carried into the message.
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.CREATE, null);
+            }
+            if (e instanceof ConnectorException) {
+                // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
+                throw (ConnectorException) e;
+            }
             throw new ConnectorException(
                     "Failed to create SCIM resource at " + resource.relativeEndpoint()
                             + ": " + HttpExceptionMapper.causeMessage(e), e);

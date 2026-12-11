@@ -456,6 +456,13 @@ public abstract class AbstractGroovyRestConnector extends ClassHandlerConnectorB
             // Last-resort translation so the custom carrier never reaches the ConnId layer.
             throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.GET, null);
         } catch (RuntimeException e) {
+            // Jersey wraps the ScimHttpErrorException thrown by the client response filters in a
+            // ProcessingException — recover the typed error from the cause chain so neither the
+            // custom carrier nor the bare ProcessingException reaches the ConnId layer.
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.GET, null);
+            }
             throw e;
         } catch (Exception e) {
             throw new ConnectorException(e);

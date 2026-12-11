@@ -36,14 +36,19 @@ public class ScimDeleteHandler implements DeleteOperationHandler {
         try {
             context.scimClient().deleteRequest(resource.relativeEndpoint(), uid.getUidValue())
                     .invoke();
-        } catch (ScimHttpErrorException e) {
-            // HTTP 404 means the object is already gone on the resource — midPoint sees
-            // UnknownUidException and treats the delete as idempotent success.
-            throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.DELETE, uid.getUidValue());
-        } catch (ConnectorException e) {
-            // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
-            throw e;
         } catch (Exception e) {
+            // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
+            // ProcessingException, so the typed error must be recovered from the cause chain.
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                // HTTP 404 means the object is already gone on the resource — midPoint sees
+                // UnknownUidException and treats the delete as idempotent success.
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.DELETE, uid.getUidValue());
+            }
+            if (e instanceof ConnectorException) {
+                // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
+                throw (ConnectorException) e;
+            }
             throw new ConnectorException(
                     "Failed to delete SCIM resource with UID " + uid.getUidValue() + " at " + resource.relativeEndpoint()
                             + ": " + HttpExceptionMapper.causeMessage(e), e);

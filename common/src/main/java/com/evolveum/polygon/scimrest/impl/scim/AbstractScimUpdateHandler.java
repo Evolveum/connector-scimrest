@@ -69,16 +69,21 @@ public abstract class AbstractScimUpdateHandler implements UpdateOperationHandle
         Set<AttributeDelta> deltas = toDeltaSet(request);
         try {
             doUpdate(request, deltas, objectClassDef, resourceUri);
-        } catch (ScimHttpErrorException e) {
-            // HTTP 404 is a read-then-write race (object gone on the resource) -> UnknownUidException,
-            // 409 is a unique-key conflict -> AlreadyExistsException; the server's detail is
-            // carried into the message.
-            throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.UPDATE, uid);
-        } catch (ConnectorException e) {
-            // ICF type was already set at the boundary (e.g. mapped network failure or a
-            // deterministic PATCH build error) — never re-wrap.
-            throw e;
         } catch (Exception e) {
+            // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
+            // ProcessingException, so the typed error must be recovered from the cause chain.
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                // HTTP 404 is a read-then-write race (object gone on the resource) ->
+                // UnknownUidException, 409 is a version/state conflict; the server's detail
+                // is carried into the message.
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.UPDATE, uid);
+            }
+            if (e instanceof ConnectorException) {
+                // ICF type was already set at the boundary (e.g. mapped network failure or a
+                // deterministic PATCH build error) — never re-wrap.
+                throw (ConnectorException) e;
+            }
             throw new ConnectorException(
                     "Failed to update SCIM resource with UID " + uid + " at " + resource.relativeEndpoint()
                             + ": " + HttpExceptionMapper.causeMessage(e), e);

@@ -89,15 +89,21 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
                 }
                 currentPage++;
             } while (shouldContinue);
-        } catch (ScimHttpErrorException e) {
-            // HTTP error (status + RFC 7644 detail) — translate per operation kind: 404 on the
-            // search endpoint is a misconfiguration, 5xx is transient, 401/403 are credential
-            // errors. The server detail is carried into the resulting message.
-            throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.SEARCH, null);
-        } catch (ConnectorException e) {
-            // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
-            throw e;
         } catch (Exception e) {
+            // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
+            // ProcessingException, so the typed error must be recovered from the cause chain.
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                // 404 on the list endpoint is a misconfigured base URL/endpoint — the by-id
+                // retrieve's 404 ("no such object") is an empty result, handled in performGet;
+                // 5xx is transient, 401/403 are credential errors. The server's RFC 7644
+                // detail is carried into the resulting message.
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.SEARCH, null);
+            }
+            if (e instanceof ConnectorException) {
+                // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
+                throw (ConnectorException) e;
+            }
             throw new ConnectorException(
                     "SCIM search failed at " + resource.relativeEndpoint() + ", page " + currentPage
                             + ": " + HttpExceptionMapper.causeMessage(e), e);
