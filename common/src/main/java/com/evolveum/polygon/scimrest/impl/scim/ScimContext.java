@@ -236,16 +236,6 @@ public class ScimContext implements RetrievableContext {
         }
     }
 
-    /** The first {@code type} in {@code e}'s cause chain (Jersey wraps filter exceptions), or {@code null}. */
-    private static <T> T findCause(Throwable e, Class<T> type) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            if (type.isInstance(t)) {
-                return type.cast(t);
-            }
-        }
-        return null;
-    }
-
     /**
      * Fetches one SCIM discovery list ({@code path} is {@code "Schemas"} or {@code "ResourceTypes"})
      * and binds it directly to {@code ListResponse<T>} via the SDK's shared Jackson configuration
@@ -275,7 +265,7 @@ public class ScimContext implements RetrievableContext {
             // The client response filters throw inside Jersey's response processing, which wraps
             // them in a ProcessingException — the typed error must be recovered from the cause
             // chain.
-            var httpError = findCause(e, ScimHttpErrorException.class);
+            var httpError = ScimExceptionMapper.findHttpError(e);
             if (httpError != null) {
                 if (httpError.status() == 404) {
                     // The endpoint does not exist — the caller decides whether that is a

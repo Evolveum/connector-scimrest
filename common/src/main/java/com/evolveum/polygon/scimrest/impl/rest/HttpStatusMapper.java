@@ -25,8 +25,9 @@ import org.identityconnectors.framework.common.exceptions.UnknownUidException;
  *   <li>403 — {@link PermissionDeniedException} (hard security failure)</li>
  *   <li>404 — {@link UnknownUidException} for get/update/delete (tombstone + idempotent delete);
  *       {@link ConfigurationException} for search (the endpoint path is misconfigured) — unless
- *       the search endpoint declared {@code notFoundIsNoResult}, in which case the retriever
- *       turns the 404 into an empty result set and it never reaches this mapper</li>
+ *       the search endpoint declared {@code notFoundIsNoResult} or it is a SCIM by-id retrieve,
+ *       in which case the handler turns the 404 into an empty result set and it never reaches
+ *       this mapper</li>
  *   <li>409 — {@link AlreadyExistsException} for create (conflicting-object discovery);
  *       {@link ConnectorException} for other operations (a version or state conflict, not a duplicate)</li>
  *   <li>429 — {@link RetryableException} (rate limited, retryable)</li>

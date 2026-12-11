@@ -33,10 +33,13 @@ import java.nio.channels.ClosedChannelException;
  * <ul>
  *   <li><b>HTTP errors</b> ({@link ScimHttpErrorException}, thrown by {@link ScimHttpErrorFilter}):
  *       the status is translated per operation kind via {@link HttpStatusMapper} — 404 becomes
- *       {@code UnknownUidException} for a retrieve/update/delete but {@code ConfigurationException}
- *       for a search, 409 becomes {@code AlreadyExistsException}, 401/403 become
+ *       {@code UnknownUidException} for an update/delete but {@code ConfigurationException}
+ *       for a search (a 404 on a SCIM by-id <i>search</i> is handled as an empty result set in
+ *       the search handler itself, so it never reaches this mapper), 409 becomes
+ *       {@code AlreadyExistsException}, 401/403 become
  *       {@code InvalidCredentialException}/{@code PermissionDeniedException}, and the server's
- *       RFC 7644 {@code detail} is carried into the message.</li>
+ *       RFC 7644 {@code detail} is carried into the message. The error is typically wrapped in
+ *       a {@code ProcessingException} by Jersey — recover it with {@link #findHttpError}.</li>
  *   <li><b>Network failures</b> (Apache HttpClient 5 causes, which use different exception
  *       classes than the JDK HTTP client): timeouts become {@code OperationTimeoutException},
  *       connection problems become {@code ConnectionFailedException}/{@code ConnectionBrokenException}
@@ -63,6 +66,24 @@ public final class ScimExceptionMapper {
     public static RuntimeException map(ScimHttpErrorException e, HttpStatusMapper.OperationKind kind, String uid) {
         String uri = e.requestUri() != null ? e.requestUri().toString() : null;
         return HttpStatusMapper.map(e.status(), kind, uri, uid, e.detail());
+    }
+
+    /**
+     * Finds the first {@link ScimHttpErrorException} in {@code e}'s cause chain. Jersey wraps
+     * exceptions thrown by client response filters (see {@link ScimHttpErrorFilter}) in a
+     * {@code ProcessingException}, so a thrown HTTP error only reaches the handlers wrapped —
+     * the typed error must be recovered from the chain.
+     *
+     * @param e the failure, never {@code null}
+     * @return the HTTP error, or {@code null} when the chain carries none
+     */
+    public static ScimHttpErrorException findHttpError(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof ScimHttpErrorException httpError) {
+                return httpError;
+            }
+        }
+        return null;
     }
 
     /**

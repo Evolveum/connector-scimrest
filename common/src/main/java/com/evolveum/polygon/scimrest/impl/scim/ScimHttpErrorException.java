@@ -16,11 +16,14 @@ import java.net.URI;
  * document fields ({@code detail}, {@code scimType}) and the request URI.
  *
  * <p>Thrown by {@link ScimHttpErrorFilter} (which runs at the HTTP layer, where the operation
- * kind is not known). Operation handlers catch it and translate it to the concrete ICF type
- * for their operation via {@link ScimExceptionMapper} — e.g. HTTP 404 becomes
- * {@code UnknownUidException} for a retrieve but {@code ConfigurationException} for a search.
- * The server-provided {@code detail} (the single most useful diagnostic a SCIM server
- * produces) is preserved so the eventual error message carries it.</p>
+ * kind is not known). Operation handlers translate it to the concrete ICF type for their
+ * operation via {@link ScimExceptionMapper} — e.g. HTTP 404 becomes
+ * {@code UnknownUidException} for an update/delete but {@code ConfigurationException} for a
+ * list search (a 404 on a by-id <i>search</i> becomes an empty result set in the search
+ * handler). Jersey wraps the error in a {@code ProcessingException} on its way to the
+ * handlers — recover it with {@link ScimExceptionMapper#findHttpError}. The server-provided
+ * {@code detail} (the single most useful diagnostic a SCIM server produces) is preserved so
+ * the eventual error message carries it.</p>
  */
 public class ScimHttpErrorException extends ConnectorException {
 

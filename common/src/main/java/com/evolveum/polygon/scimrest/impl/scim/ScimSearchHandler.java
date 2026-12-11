@@ -19,6 +19,7 @@ import com.evolveum.polygon.scimrest.impl.rest.HttpStatusMapper;
 import com.evolveum.polygon.scimrest.schema.RestObjectClassDefinition;
 import com.unboundid.scim2.common.GenericScimResource;
 import groovy.lang.Closure;
+import org.identityconnectors.common.logging.Log;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
 import org.identityconnectors.framework.common.objects.OperationOptions;
 import org.identityconnectors.framework.common.objects.ResultsHandler;
@@ -28,6 +29,8 @@ import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import java.util.HashSet;
 import java.util.Set;
 public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
+
+    private static final Log LOG = Log.getLog(ScimSearchHandler.class);
 
     private final RestObjectClassDefinition objectClass;
     private final Set<FilterSpecification> supportedFilters;
@@ -150,14 +153,32 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
             ConnectorObject obj = deserializeFromRemote(remoteObj);
             handler.handle(obj);
             BatchAwareResultHandler.batchFinished(handler);
-        } catch (ScimHttpErrorException e) {
-            // HTTP 404 means the object was deleted on the resource: midPoint must see
-            // UnknownUidException to tombstone the shadow and fire the discovery DELETE.
-            throw ScimExceptionMapper.map(e, HttpStatusMapper.OperationKind.GET, uid.toString());
-        } catch (ConnectorException e) {
-            // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
-            throw e;
         } catch (Exception e) {
+            // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
+            // ProcessingException, so the typed error must be recovered from the cause chain.
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                if (httpError.status() == 404) {
+                    // A 404 on the by-id retrieve is the server's normal "no such object" answer
+                    // (RFC 7644 §3.12): the object was never there, or was deleted on the
+                    // resource. A search reports that as an empty result set, not an error — so
+                    // e.g. midPoint's post-delete verification sees "the object is gone" instead
+                    // of a ConnectorException (work package 13723).
+                    // OK is the finest level in this ICF Log API (the debug equivalent).
+                    LOG.ok("SCIM retrieve of object with UID {0} at {1} returned 404 — reporting an empty result",
+                            uid, resource.relativeEndpoint());
+                    BatchAwareResultHandler.batchFinished(handler);
+                    return;
+                }
+                // Every other HTTP error (401/403 credential errors, 429 rate limit, 5xx
+                // transient) maps to the ICF type midPoint reacts to; the server's RFC 7644
+                // detail is carried into the message.
+                throw ScimExceptionMapper.map(httpError, HttpStatusMapper.OperationKind.GET, uid.toString());
+            }
+            if (e instanceof ConnectorException) {
+                // ICF type was already set at the boundary (e.g. mapped network failure) — never re-wrap.
+                throw (ConnectorException) e;
+            }
             throw new ConnectorException(
                     "SCIM retrieve of object with UID " + uid + " failed at " + resource.relativeEndpoint()
                             + ": " + HttpExceptionMapper.causeMessage(e), e);

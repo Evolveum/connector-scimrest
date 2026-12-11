@@ -145,6 +145,12 @@ The flag only affects HTTP 404; every other error status (401, 403,
 5xx, …) is still reported as an error. Endpoints without the flag keep
 the default misconfiguration signal.
 
+For SCIM connectors the by-id behavior is the default: a `uid eq`
+search is routed to the SCIM retrieve endpoint (`GET /Users/{id}`) and
+an HTTP 404 from it — the server's normal answer for a nonexistent
+object per RFC 7644 — completes the search with an empty result set,
+no flag required.
+
 ==== Filter support
 
 ===== Attribute references
