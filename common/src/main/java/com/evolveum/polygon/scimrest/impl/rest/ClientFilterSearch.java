@@ -26,7 +26,8 @@ public record ClientFilterSearch(ObjectSearchOperation source, RestObjectClassDe
             return;
         }
         var window = new SearchWindow(options, false);
-        var requested = new LinkedHashSet<>(List.of(Uid.NAME, Name.NAME));
+        var requested = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        Collections.addAll(requested, Uid.NAME, Name.NAME);
         if (options != null && options.getAttributesToGet() != null) {
             Collections.addAll(requested, options.getAttributesToGet());
         }
@@ -36,7 +37,7 @@ public record ClientFilterSearch(ObjectSearchOperation source, RestObjectClassDe
                 if (field.connId() != null && field.connId().isReturnedByDefault()) { requested.add(field.connId().getName()); }
             }
         }
-        var internal = new LinkedHashSet<>(requested);
+        var internal = new TreeSet<>(requested);
         internal.add(local.getName());
         var upstream = new HashMap<String, Object>();
         if (options != null) { upstream.putAll(options.getOptions()); }

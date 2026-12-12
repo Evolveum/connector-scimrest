@@ -123,7 +123,7 @@ public abstract class AbstractGroovyRestConnector extends ClassHandlerConnectorB
 
         if (context.rest() != null && context.rest().isPreferenceActive()) {
             context.rest().runProbe();
-        } else if (context.isScimEnabled() && context.rest() == null) {
+        } else if (context.isScimEnabled()) {
             probeScim(endpoint);
         } else if (context.rest() != null) {
             var testUrl = ((RestClientConfiguration) getConfiguration()).getBaseAddress() + endpoint;

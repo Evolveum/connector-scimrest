@@ -96,6 +96,10 @@ public class WrappedWriteResponseTest extends AbstractCrudConnectorTest {
         var expected = operation.equals("create") ? new Uid("123")
                 : Set.of(AttributeDeltaBuilder.build(Name.NAME, List.of("FromServer")));
         assertEquals(invoke(operation, connector), expected);
+        verifyWriteRequest(operation);
+    }
+
+    private void verifyWriteRequest(String operation) {
         var request = operation.equals("create") ? postRequestedFor(urlEqualTo(ACCOUNTS_PATH))
                 : patchRequestedFor(urlEqualTo(ACCOUNT_BY_ID_PATH));
         wireMockServer.verify(1, request.withRequestBody(equalToJson("{\"name\":\"requested\"}")));
@@ -166,7 +170,8 @@ public class WrappedWriteResponseTest extends AbstractCrudConnectorTest {
     public void emptyBodyKeepsExistingFallback(String operation) {
         stubResponse(operation, operation.equals("create") ? 201 : 204, "");
         assertEquals(invoke(operation, connector(operation, false, "response { objectPath '$.result' }")),
-                operation.equals("create") ? new Uid("456") : SENT);
+                operation.equals("create") ? new Uid("456") : Set.of());
+        verifyWriteRequest(operation);
     }
 
     @Test(dataProvider = "operations")

@@ -272,7 +272,7 @@ public class ScimSearchFilterTranslationTest extends AbstractScimTest {
                 () -> search(connector, FilterBuilder.equalsIgnoreCase(AttributeBuilder.build(Name.NAME, "JDOE"))));
 
         assertTrue(exception.getCause() instanceof IllegalArgumentException);
-        assertTrue(exception.getCause().getMessage().contains("cannot be translated to SCIM"));
+        assertTrue(exception.getCause().getMessage().contains("Unsupported filter"));
         assertEquals(wireMockServer.findAll(getRequestedFor(urlPathEqualTo(USERS_ENDPOINT))).size(), 0);
     }
 

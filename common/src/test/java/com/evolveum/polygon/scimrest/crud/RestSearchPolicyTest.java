@@ -180,15 +180,31 @@ public class RestSearchPolicyTest extends ScriptedRestTest {
         assertEquals(point.getFirst().getUid().getUidValue(), "a+b");
     }
 
+    private static final String CLIENT_FILTER = """
+            clientFilters: [{attribute: description, operator: eq}]
+            endpoints:
+              - path: accounts
+                responseFormat: JSON_ARRAY
+                binding: {unpaged: true}
+            """;
+
+    @Test
+    public void clientFilterPreservesRequestedAttributeRegardlessOfCase() {
+        var connector = connector(CLIENT_FILTER);
+        json("""
+                [{"id":"1","name":"A","description":"yes"},{"id":"2","name":"B","description":"no"}]
+                """);
+        var result = new Results();
+        var filter = FilterBuilder.equalTo(AttributeBuilder.build("description", "yes"));
+        var options = new OperationOptionsBuilder().setAttributesToGet("DESCRIPTION").setReturnDefaultAttributes(false);
+        connector.executeQuery(ACCOUNT, filter, result, options.build());
+        assertEquals(result.ids(), List.of("1"));
+        assertEquals(result.rows.getFirst().getAttributeByName("description"), AttributeBuilder.build("description", "yes"));
+    }
+
     @Test
     public void clientFilterCountsMatchesAndHidesInternalField() {
-        var connector = connector("""
-                clientFilters: [{attribute: description, operator: eq}]
-                endpoints:
-                  - path: accounts
-                    responseFormat: JSON_ARRAY
-                    binding: {unpaged: true}
-                """);
+        var connector = connector(CLIENT_FILTER);
         json("""
                 [{"id":"1","name":"A","description":"yes"},{"id":"2","name":"B","description":"no"},
                  {"id":"3","name":"C","description":"yes"},{"id":"4","name":"D","description":"yes"}]
