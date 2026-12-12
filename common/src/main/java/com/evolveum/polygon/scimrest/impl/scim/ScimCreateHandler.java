@@ -52,8 +52,9 @@ public class ScimCreateHandler implements CreateOperationHandler {
 
         GenericScimResource created;
         try {
-            created = context.scimClient().createRequest(resource.relativeEndpoint(), scimResource)
-                    .invoke(GenericScimResource.class);
+            var body = context.scimClient().createRequest(resource.relativeEndpoint(), scimResource)
+                    .invoke(String.class);
+            created = ScimResourceResponse.decode(body);
         } catch (Exception e) {
             // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
             // ProcessingException, so the typed error must be recovered from the cause chain.

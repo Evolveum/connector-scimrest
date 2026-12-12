@@ -6,6 +6,10 @@
  */
 package com.evolveum.polygon.scimrest.groovy.operation;
 
+import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.YamlData;
+import com.evolveum.polygon.conndev.spi.ObjectDeleteOperation;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.MappedRest;
 import com.evolveum.polygon.conndev.api.ContextLookup;
 import com.evolveum.polygon.scimrest.groovy.endpoint.DeclarativeResponseBuilder;
 import com.evolveum.polygon.scimrest.groovy.endpoint.DeclarativeRequestBuilder;
@@ -45,6 +49,28 @@ public class RestDeleteOperationBuilderImpl extends AbstractDeleteOperationBuild
         super(parent);
     }
 
+    private ObjectDeleteOperation mappedOperation;
+
+    public void operation(ObjectDeleteOperation value) {
+        if (mappedOperation != null) throw new IllegalArgumentException("Only one mapped delete operation may be defined");
+        mappedOperation = value;
+    }
+
+    @Override
+    public ObjectDeleteOperation build() {
+        if (mappedOperation == null) return super.build();
+        if (!endpoints.isEmpty() || scim != null) {
+            throw new IllegalArgumentException("Mapped delete cannot be combined with another handler");
+        }
+        return mappedOperation;
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void mapped(Map<String, Object> declaration) {
+        operation(new MappedRest((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::delete);
+    }
+
     @Override
     public Endpoint endpoint(HttpMethod method, String path) {
         for (EndpointImpl endpoint : endpoints) {
@@ -81,6 +107,12 @@ public class RestDeleteOperationBuilderImpl extends AbstractDeleteOperationBuild
     private class ScimImpl implements Scim {
         private boolean enabled = true;
 
+        @Override
+        public Scim enabled(boolean enabled) {
+            this.enabled = enabled;
+            return this;
+        }
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -90,6 +122,16 @@ public class RestDeleteOperationBuilderImpl extends AbstractDeleteOperationBuild
 
         private final RequestBuilderImpl request = new RequestBuilderImpl();
         private final ResponseBuilderImpl response = new ResponseBuilderImpl();
+
+        private String uidQueryParameter;
+
+        @Override
+        public void uidQueryParameter(String value) {
+            if (value == null || value.isBlank()) {
+                throw new IllegalArgumentException("Expected a UID query parameter name");
+            }
+            uidQueryParameter = value;
+        }
 
         EndpointImpl(String path) {
             super(path);
@@ -111,7 +153,11 @@ public class RestDeleteOperationBuilderImpl extends AbstractDeleteOperationBuild
         }
 
         DeleteOperationHandler build() {
-            return new EndpointHandler((RestConnectorContext) parent.context, path, httpMethod,
+            if (uidQueryParameter != null && request.queryParameters.containsKey(uidQueryParameter)
+                    && !"{id}".equals(request.queryParameters.get(uidQueryParameter))) {
+                throw new IllegalArgumentException("UID parameter conflicts with a static query parameter");
+            }
+            return new EndpointHandler((RestConnectorContext) parent.context, path, httpMethod, uidQueryParameter,
                     request.queryParameters, request.headers);
         }
     }
@@ -127,7 +173,7 @@ public class RestDeleteOperationBuilderImpl extends AbstractDeleteOperationBuild
     private static class ResponseBuilderImpl extends DeclarativeResponseBuilder<Void> implements EndpointBuilder.ResponseBuilder<Void> {
     }
 
-    record EndpointHandler(RestConnectorContext context, String path, HttpMethod method,
+    record EndpointHandler(RestConnectorContext context, String path, HttpMethod method, String uidQueryParameter,
                            Map<String, Object> queryParameters,
                            Map<String, String> headers) implements DeleteOperationHandler {
         @Override
@@ -137,6 +183,9 @@ public class RestDeleteOperationBuilderImpl extends AbstractDeleteOperationBuild
             request.httpMethod(method != null ? method : HttpMethod.DELETE);
             request.pathParameter("id", uid.getUidValue());
             queryParameters.forEach(request::queryParameter);
+            if (uidQueryParameter != null) {
+                request.queryParameter(uidQueryParameter, uid.getUidValue());
+            }
             headers.forEach(request::header);
             try {
                 var response = context.rest().executeRequest(request, HttpResponse.BodyHandlers.ofByteArray());

@@ -7,7 +7,9 @@
 package com.evolveum.polygon.scimrest.scimgeneric;
 
 import com.evolveum.polygon.scimrest.groovy.impl.ReadOnlyConfiguration;
+import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.spi.ConfigurationClass;
+import java.net.URI;
 import org.identityconnectors.framework.spi.ConfigurationProperty;
 
 /**
@@ -19,6 +21,32 @@ import org.identityconnectors.framework.spi.ConfigurationProperty;
  */
 @ConfigurationClass(overrideFile = "configurationOverride.properties")
 public class ScimGenericConfiguration extends ReadOnlyConfiguration {
+
+    @Override
+    @ConfigurationProperty(displayMessageKey = "scim.address.base", groupMessageKey = "scim.service",
+            order = 205, required = true)
+    public String getScimBaseUrl() {
+        return super.getScimBaseUrl();
+    }
+
+    @Override
+    public void validate() {
+        super.validate();
+        String url = getScimBaseUrl();
+        if (url == null || url.isBlank()) {
+            throw new ConfigurationException("A SCIM base URL is required");
+        }
+        try {
+            var uri = URI.create(url);
+            if (uri.getHost() == null || !("http".equalsIgnoreCase(uri.getScheme())
+                    || "https".equalsIgnoreCase(uri.getScheme())) || uri.getQuery() != null
+                    || uri.getFragment() != null) {
+                throw new IllegalArgumentException("Expected an absolute HTTP or HTTPS base URL");
+            }
+        } catch (IllegalArgumentException e) {
+            throw new ConfigurationException("Invalid SCIM base URL", e);
+        }
+    }
 
     private Boolean flattenNameAttribute;
     private Boolean flattenEmails;

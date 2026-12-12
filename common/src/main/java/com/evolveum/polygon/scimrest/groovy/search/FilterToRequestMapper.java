@@ -20,6 +20,9 @@ public interface FilterToRequestMapper {
         return filterSpecification().matches(filter);
     }
 
+    /** A declared condition can prove there are no results before making a request. */
+    default boolean emptyResult(Filter filter) { return false; }
+
     void mapToRequest(HttpRequestSpecification builder, Filter filter);
 
     static FilterToRequestMapper from(FilterSpecification specification, BiConsumer<HttpRequestSpecification, Filter> mapper) {

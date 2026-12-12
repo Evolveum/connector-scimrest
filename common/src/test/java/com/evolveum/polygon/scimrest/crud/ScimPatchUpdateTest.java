@@ -163,10 +163,11 @@ public class ScimPatchUpdateTest extends AbstractScimTest {
                         .withBody(USER_RESPONSE)));
 
         var connector = initConnector(null);
-        connector.updateDelta(new ObjectClass("User"), new Uid("123"),
+        var effects = connector.updateDelta(new ObjectClass("User"), new Uid("123"),
                 Set.of(AttributeDeltaBuilder.build("active", List.of(true))),
                 new OperationOptionsBuilder().build());
 
+        assertEquals(effects, Set.of());
         var patchRequests = wireMockServer.findAll(patchRequestedFor(urlEqualTo(USER_BY_ID_PATH))
                 .withHeader("Content-Type", containing("scim+json"))
                 .withHeader("Authorization", equalTo("Bearer test-token"))

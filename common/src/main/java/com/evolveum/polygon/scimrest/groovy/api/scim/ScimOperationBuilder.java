@@ -9,11 +9,13 @@ package com.evolveum.polygon.scimrest.groovy.api.scim;
 import com.evolveum.polygon.conndev.build.api.UpdateOperationBuilder;
 import com.evolveum.polygon.conndev.concepts.GroovyClosures;
 import com.evolveum.polygon.conndev.annotations.Script;
+import com.evolveum.polygon.conndev.annotations.Yaml;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 
 public interface ScimOperationBuilder<L, B extends ScimOperationBuilder<L,B>> {
 
+    @Yaml.Key
     B enabled(boolean enabled);
 
     boolean isEnabled();

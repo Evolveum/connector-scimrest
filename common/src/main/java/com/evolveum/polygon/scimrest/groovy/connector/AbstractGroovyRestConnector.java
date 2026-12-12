@@ -32,6 +32,7 @@ import com.evolveum.polygon.scimrest.api.AuthorizationCustomizer;
 import com.evolveum.polygon.scimrest.config.RestClientConfiguration;
 import com.evolveum.polygon.scimrest.config.ScimClientConfiguration;
 import com.evolveum.polygon.scimrest.impl.rest.HttpStatusMapper;
+import com.evolveum.polygon.scimrest.impl.rest.ConnectionTestEndpoint;
 import com.evolveum.polygon.scimrest.impl.rest.HttpExceptionMapper;
 import com.evolveum.polygon.scimrest.impl.scim.ScimExceptionMapper;
 import com.evolveum.polygon.scimrest.impl.scim.ScimHttpErrorException;
@@ -106,38 +107,28 @@ public abstract class AbstractGroovyRestConnector extends ClassHandlerConnectorB
 
     @Override
     public void test() {
+        getConfiguration().validate();
+        boolean reused = coreInitialized && !shouldReinitialize();
         initializeCore();
-        // SCIM Test connection is done automatically during schema discovery; the explicit
-        // test-endpoint probe below still runs on every test() call, so a pooled (reused)
-        // connector is re-probed each time it is checked.
-        var restClientConfig = getConfiguration().configuration(RestClientConfiguration.class);
-        if (restClientConfig == null || restClientConfig.getRestTestEndpoint() == null) {
-            // Nothing to verify: preference-based auth falls back to its first method without
-            // probing, and the SCIM connection was already checked during schema discovery.
+        // A SCIM-only configuration need not implement the optional REST mixin.
+        var endpoint = getConfiguration() instanceof RestClientConfiguration cfg ? cfg.getRestTestEndpoint() : null;
+        if (endpoint == null) {
+            // Initial discovery already contacted /Schemas. A pooled connector must still
+            // verify connectivity on subsequent calls without changing its cached schema.
+            if (reused && context.isScimEnabled()) {
+                probeScim("Schemas");
+            }
             return;
         }
 
         if (context.rest() != null && context.rest().isPreferenceActive()) {
             context.rest().runProbe();
-        } else if (context.isScimEnabled()) {
-            var scimBase = ((ScimClientConfiguration) getConfiguration()).getScimBaseUrl();
-            var testUrl = scimBase + restClientConfig.getRestTestEndpoint();
-
-            try {
-                context.scim().httpClient().target(testUrl).request().get().close();
-            } catch (ScimHttpErrorException e) {
-                // Carries the status + the server's RFC 7644 detail; classify like the REST branch.
-                throw testEndpointStatusException(e.status(), e.detail(), testUrl, e);
-            } catch (ConnectorException e) {
-                // Network failure already mapped at the connector boundary (timeout, connection) — keep it.
-                throw e;
-            } catch (Exception e) {
-                throw ScimExceptionMapper.mapFailure(e, testUrl);
-            }
+        } else if (context.isScimEnabled() && context.rest() == null) {
+            probeScim(endpoint);
         } else if (context.rest() != null) {
-            var testUrl = restClientConfig.getBaseAddress() + restClientConfig.getRestTestEndpoint();
+            var testUrl = ((RestClientConfiguration) getConfiguration()).getBaseAddress() + endpoint;
             var request = context.rest().newRequest();
-            request.subpath(restClientConfig.getRestTestEndpoint());
+            ConnectionTestEndpoint.apply(request, endpoint);
             try {
                 var response = context.rest().executeRequest(request, HttpResponse.BodyHandlers.discarding());
                 if (!isSuccess(response.statusCode())) {
@@ -163,6 +154,26 @@ public abstract class AbstractGroovyRestConnector extends ClassHandlerConnectorB
                     "Cannot test connectivity: neither a REST nor a SCIM client could be initialized. "
                             + "Check that the base URL/SCIM base URL and the required authentication "
                             + "credentials are configured.");
+        }
+    }
+
+    private void probeScim(String endpoint) {
+        var relative = ConnectionTestEndpoint.parse(endpoint);
+        var base = context.scim().scimBaseUrl();
+        var testUrl = (base.endsWith("/") ? base : base + "/")
+                + (endpoint.startsWith("/") ? relative.toString().substring(1) : relative);
+        try (var response = context.scim().httpClient().target(testUrl).request().get()) {
+            if (!isSuccess(response.getStatus())) {
+                throw testEndpointStatusException(response.getStatus(), null, testUrl, null);
+            }
+        } catch (ConnectorException e) {
+            throw e;
+        } catch (Exception e) {
+            var httpError = ScimExceptionMapper.findHttpError(e);
+            if (httpError != null) {
+                throw testEndpointStatusException(httpError.status(), httpError.detail(), testUrl, e);
+            }
+            throw ScimExceptionMapper.mapFailure(e, testUrl);
         }
     }
 
@@ -208,7 +219,8 @@ public abstract class AbstractGroovyRestConnector extends ClassHandlerConnectorB
     @Override
     public Schema schema() {
         initializeCore();
-        return context.schema().connIdSchema();
+        initializeHandlers();
+        return operationSchema();
     }
 
     @Override

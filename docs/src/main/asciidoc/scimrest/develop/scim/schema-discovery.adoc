@@ -20,6 +20,31 @@ The discovered schema includes:
 
 In development mode the raw `/ServiceProviderConfig` document is additionally fetched and exposed for inspection.
 
+== Limiting discovery
+
+The generic connector discovers all resources. A connector supporting a subset can select the resource types and default operations in its schema.
+For example, the following schema exposes only users and registers the default search handler, even if the server advertises groups.
+
+[source,yaml]
+----
+objectClasses:
+  __ACCOUNT__:
+    scim:
+      name: User
+      schemaUri: urn:ietf:params:scim:schemas:core:2.0:User
+      discoveredOperations: [search]
+      onlyExplicitlyListed: true
+    attributes:
+      id: {connId: {name: UID, type: String}, scim: {path: id, type: string}}
+      userName: {connId: {name: NAME, type: String}, scim: {path: userName, type: string}}
+----
+
+The resource name must match discovery, as must the schema URI when supplied.
+List each selected resource with its own `discoveredOperations`.
+An empty list selects the resource without registering any default handler.
+Explicit operation definitions can supply configured handlers such as a PATCH restricted to selected attributes.
+The same selection applies when the connector falls back to the standard User and Group schemas.
+
 == SCIM to ConnId object class mapping
 
 The object class name is based on the SCIM resource name; you can override it in a schema script.

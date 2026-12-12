@@ -9,6 +9,7 @@ package com.evolveum.polygon.scimrest.impl.scim;
 import com.evolveum.polygon.conndev.api.AttributePath;
 import com.evolveum.polygon.conndev.api.ContextLookup;
 import com.evolveum.polygon.conndev.build.api.UpdateOperationBuilder.UpdateRequest;
+import com.evolveum.polygon.conndev.spi.PartialOperationException;
 import com.evolveum.polygon.scimrest.groovy.connector.RestConnectorContext;
 import com.evolveum.polygon.conndev.spi.UpdateOperationHandler;
 import com.evolveum.polygon.scimrest.impl.rest.HttpExceptionMapper;
@@ -69,6 +70,8 @@ public abstract class AbstractScimUpdateHandler implements UpdateOperationHandle
         Set<AttributeDelta> deltas = toDeltaSet(request);
         try {
             doUpdate(request, deltas, objectClassDef, resourceUri);
+        } catch (PartialOperationException e) {
+            throw e;
         } catch (Exception e) {
             // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
             // ProcessingException, so the typed error must be recovered from the cause chain.

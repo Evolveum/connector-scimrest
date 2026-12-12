@@ -40,6 +40,7 @@ public interface RestCreateOperationBuilder extends RestOperationBuilder<RestCre
         return GroovyClosures.callAndReturnDelegate(value, endpoint(method, path));
     }
 
+    @Yaml.Sub
     ScimCreateBuilder scim();
 
     default ScimCreateBuilder scim(@DelegatesTo(value = ScimCreateBuilder.class, strategy = Closure.DELEGATE_ONLY)
@@ -49,6 +50,9 @@ public interface RestCreateOperationBuilder extends RestOperationBuilder<RestCre
     }
 
     interface Endpoint extends EndpointBuilder.SingleObject<Set<Attribute>, ConnectorObject>, UpdateOperationBuilder.AttributeSpecific<UpdateOperationBuilder.AttributeValueFilter, Endpoint> {
+        @Yaml.Key
+        void namePathCreate(String value);
+
 
 
         @Override

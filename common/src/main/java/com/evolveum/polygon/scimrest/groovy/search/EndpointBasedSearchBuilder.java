@@ -18,6 +18,8 @@ import com.evolveum.polygon.conndev.groovy.FilterAwareSearchProcessorBuilder;
 
 import com.evolveum.polygon.scimrest.api.HttpRequestSpecification;
 import com.evolveum.polygon.scimrest.groovy.api.HttpMethod;
+import com.evolveum.polygon.scimrest.groovy.api.RestSearchOptions.*;
+import com.evolveum.polygon.scimrest.impl.rest.SearchResponsePlan;
 import com.evolveum.polygon.scimrest.groovy.api.PagingInfo;
 import com.evolveum.polygon.scimrest.groovy.api.ResponseWrapper;
 import com.evolveum.polygon.scimrest.groovy.api.RestSearchEndpointBuilder;
@@ -29,6 +31,7 @@ import tools.jackson.databind.node.ObjectNode;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 import org.identityconnectors.framework.common.exceptions.ConfigurationException;
+import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.objects.filter.AttributeFilter;
 import org.identityconnectors.framework.common.objects.filter.Filter;
 
@@ -38,12 +41,80 @@ import java.util.*;
 public class EndpointBasedSearchBuilder<BF, OF> implements FilterAwareSearchProcessorBuilder, RestSearchEndpointBuilder {
 
     final RestObjectClassDefinition objectClass;
+    private Continuation continuation;
+    private Binding binding;
+    private Projection projection;
+    private Readback readback;
+    private boolean single;
+    private boolean explicitExtractor;
+    private final List<ReferenceProjection> references = new ArrayList<>();
+    private Map<String, Object> responseMapping;
+
+    @Override public RestSearchEndpointBuilder continuation(Continuation value) { continuation = value; return this; }
+    @Override public RestSearchEndpointBuilder binding(Binding value) { binding = value; return this; }
+    @Override public RestSearchEndpointBuilder responseProjection(Projection value) { projection = value; return this; }
+    public void attributeReadback(Readback value) { readback = value; }
+
+    @Override
+    public RestSearchEndpointBuilder referenceProjection(ReferenceProjection declaration) {
+        references.add(declaration);
+        return this;
+    }
+
+    @Override
+    public RestSearchEndpointBuilder responseMapping(Map<String, Object> declaration) {
+        if (explicitExtractor) { throw new ConfigurationException("Multiple response extractors at " + path); }
+        explicitExtractor = true;
+        responseMapping = Collections.unmodifiableMap(new LinkedHashMap<>(declaration));
+        return this;
+    }
+
+    @Override
+    public RestSearchEndpointBuilder filterMapper(FilterToRequestMapper mapper) {
+        filterMappers.add(mapper);
+        if (emptyFilterSupported == null) { emptyFilterSupported = false; }
+        return this;
+    }
+
+    SearchResponsePlan responsePlan() {
+        if (binding != null && (continuation != null || single || pagingHandler != null || httpMethod != HttpMethod.GET)) {
+            throw new ConfigurationException("A cursor or unpaged binding requires a GET collection without other paging: " + path);
+        }
+        if (projection != null && (explicitExtractor || single != (projection.requestPathIdentity() != null))) {
+            throw new ConfigurationException("Incompatible response projection for " + path);
+        }
+        if (binding != null && binding.responsePointer() != null && explicitExtractor) {
+            throw new ConfigurationException("Multiple response extractors at " + path);
+        }
+        if (binding != null && binding.cursor() != null && (queryRequest.queryParameters.containsKey(binding.cursor().parameter())
+                || queryRequest.queryParameters.containsKey(binding.cursor().sizeParameter()))) {
+            throw new ConfigurationException("Cursor parameters overlap fixed query parameters at " + path);
+        }
+        String offset = null;
+        String size = null;
+        if (continuation != null) {
+            DeclarativePagingHandler.validateOffset(declarativePagingParameters, path, null, true, "continuation");
+            if (single || httpMethod != HttpMethod.GET || declarativePagingParameters.stream().anyMatch(p ->
+                    !p.location().equals("query") || queryRequest.queryParameters.containsKey(p.name()))) {
+                throw new ConfigurationException("Link paging requires GET with distinct offset and size query parameters: " + path);
+            }
+            for (var p : declarativePagingParameters) {
+                if (p.token().equals("offset")) { offset = p.name(); } else { size = p.name(); }
+            }
+        }
+        return new SearchResponsePlan(continuation, offset, size, binding, projection, readback,
+                pagingHandler != null, responseMapping, List.copyOf(references));
+    }
+
     AttributePathDeclaration<?, ?> objectExtractorPath;
     ResponseObjectExtractor<BF, OF> objectExtractor = r -> {
         if (r.body() instanceof ArrayNode array) {
             var ret = new ArrayList<OF>();
             array.elements().forEach(i -> ret.add((OF) i));
             return ret;
+        }
+        if (binding != null || continuation != null) {
+            throw new ConnectorException("Expected a result array");
         }
         if (r.body() instanceof ObjectNode object) {
             return List.of((OF) object);
@@ -70,6 +141,8 @@ public class EndpointBasedSearchBuilder<BF, OF> implements FilterAwareSearchProc
 
     @Override
     public EndpointBasedSearchBuilder<BF, OF> objectExtractor(@DelegatesTo(value = ResponseWrapper.class, strategy = Closure.DELEGATE_FIRST) @Script.Runtime Closure<?> closure) {
+        if (responseMapping != null) { throw new ConfigurationException("Multiple response extractors at " + path); }
+        explicitExtractor = true;
         this.objectExtractor  = new GroovyObjectExtractor<>(closure);
         this.objectExtractorPath = null;
         return this;
@@ -77,6 +150,8 @@ public class EndpointBasedSearchBuilder<BF, OF> implements FilterAwareSearchProc
 
     @Override
     public EndpointBasedSearchBuilder<BF, OF> objectExtractor(AttributePathDeclaration<?, ?> declaration) {
+        if (responseMapping != null) { throw new ConfigurationException("Multiple response extractors at " + path); }
+        explicitExtractor = true;
         this.objectExtractorPath = declaration;
         this.objectExtractor = new PathBasedObjectExtractor<>(declaration);
         return this;
@@ -121,6 +196,7 @@ public class EndpointBasedSearchBuilder<BF, OF> implements FilterAwareSearchProc
 
     @Override
     public EndpointBasedSearchBuilder<BF, OF>  singleResult() {
+        single = true;
         this.totalCountExtractor = TotalCountExtractor.singleObject();
         return this;
     }
@@ -260,6 +336,9 @@ public class EndpointBasedSearchBuilder<BF, OF> implements FilterAwareSearchProc
             // Fail fast at configuration time: an invalid path expression must surface with the
             // declared source location, not on the first search request.
             objectExtractorPath.actual();
+            if (binding != null || continuation != null) {
+                objectExtractor = new PathBasedObjectExtractor<BF, OF>(objectExtractorPath)::extractCollection;
+            }
         }
         if (!declarativePagingParameters.isEmpty() && pagingHandler != null) {
             throw new ConfigurationException(

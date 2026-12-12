@@ -12,6 +12,7 @@ import com.evolveum.polygon.conndev.api.BasicJsonPathFormat;
 import com.evolveum.polygon.conndev.api.FilterSpecification;
 import com.evolveum.polygon.conndev.build.api.SearchHandlerBuilder;
 import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.SearchOptionsHandler;
 import com.evolveum.polygon.scimrest.api.HttpRequestSpecification;
 import com.evolveum.polygon.scimrest.groovy.search.RestSearchOperationHandler;
 import com.evolveum.polygon.scimrest.yaml.binding.NotFoundIsNoResultHandler;
@@ -27,9 +28,34 @@ import org.identityconnectors.framework.common.objects.filter.AttributeFilter;
 import org.identityconnectors.framework.common.objects.filter.Filter;
 
 import java.util.List;
+import java.util.Map;
+import com.evolveum.polygon.scimrest.groovy.search.FilterToRequestMapper;
 
 public interface RestSearchEndpointBuilder extends EndpointBuilder, SearchHandlerBuilder<RestSearchEndpointBuilder>,
         EndpointBuilder.QueryEndpoint, PagingSupportBuilder<RestSearchEndpointBuilder> {
+
+    RestSearchEndpointBuilder continuation(RestSearchOptions.Continuation declaration);
+    RestSearchEndpointBuilder binding(RestSearchOptions.Binding declaration);
+    RestSearchEndpointBuilder responseProjection(RestSearchOptions.Projection declaration);
+    RestSearchEndpointBuilder referenceProjection(RestSearchOptions.ReferenceProjection declaration);
+    RestSearchEndpointBuilder responseMapping(Map<String, Object> declaration);
+    RestSearchEndpointBuilder filterMapper(FilterToRequestMapper mapper);
+
+    @Yaml.Custom(SearchOptionsHandler.Continuation.class)
+    default void continuation() {}
+
+    @Yaml.Custom(SearchOptionsHandler.Binding.class)
+    default void binding() {}
+
+    @Yaml.Custom(SearchOptionsHandler.Projection.class)
+    default void responseProjection() {}
+
+    @Yaml.Custom(SearchOptionsHandler.References.class)
+    default void referenceProjections() {}
+
+    @Yaml.Custom(SearchOptionsHandler.Mapping.class)
+    default void responseMapping() {}
+
 
     Class<ArrayNode> JSON_ARRAY = ArrayNode.class;
     Class<ObjectNode> JSON_OBJECT = ObjectNode.class;

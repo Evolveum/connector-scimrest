@@ -7,6 +7,11 @@
 package com.evolveum.polygon.scimrest.groovy.operation;
 
 import com.evolveum.polygon.scimrest.groovy.search.EndpointBasedSearchBuilder;
+import com.evolveum.polygon.conndev.api.FilterSpecification;
+import com.evolveum.polygon.scimrest.groovy.api.RestSearchOptions;
+import com.evolveum.polygon.scimrest.impl.rest.ClientFilterSearch;
+import java.util.ArrayList;
+import java.util.List;
 import com.evolveum.polygon.conndev.spi.AttributeResolver;
 import com.evolveum.polygon.scimrest.groovy.api.RelationshipReadBuilder;
 import com.evolveum.polygon.scimrest.config.RelationshipContext;
@@ -38,8 +43,27 @@ import java.util.Set;
 
 public class RestSearchOperationBuilderImpl extends AbstractSearchOperationBuilder<RestObjectClassDefinition> implements RestSearchOperationBuilder {
 
-    Map<String, EndpointBasedSearchBuilder<?,?>> endpointBuilder = new HashMap<>();
+    private final Map<String, List<EndpointBasedSearchBuilder<?, ?>>> endpoints = new HashMap<>();
     private ScimSearchHandler.Builder scim;
+    private final List<FilterSpecification> clientFilters = new ArrayList<>();
+    private RestSearchOptions.Readback readback;
+
+    @Override
+    public RestSearchOperationBuilder attributeReadback(RestSearchOptions.Readback declaration) {
+        this.readback = declaration;
+        return this;
+    }
+
+    @Override
+    public RestSearchOperationBuilder clientFilter(String attribute, String operator) {
+        var field = parent.getObjectClass().filterAttribute(attribute, "when defining a client filter");
+        clientFilters.add(switch (operator) {
+            case "eq" -> field.eq().anySingleValue();
+            case "contains" -> field.contains().anySingleValue();
+            default -> throw new ConfigurationException("Unknown client filter operator: " + operator);
+        });
+        return this;
+    }
     private final Map<String, RecordSearchBuilder> relationships = new LinkedHashMap<>();
 
     public RestSearchOperationBuilderImpl(BaseOperationSupportBuilder parent) {
@@ -82,7 +106,16 @@ public class RestSearchOperationBuilderImpl extends AbstractSearchOperationBuild
         if (!relationships.isEmpty() && isEmpty()) {
             throw relationships.values().iterator().next().configuration().invalid("Relationship record retrieval requires an object search endpoint");
         }
-        var operation = super.build();
+        if (readback != null) {
+            if (endpoints.isEmpty()) { throw new ConfigurationException("Readback requires REST endpoints"); }
+            endpoints.values().forEach(routes -> routes.forEach(builder -> builder.attributeReadback(readback)));
+        }
+        var nativeOperation = super.build();
+        if (!clientFilters.isEmpty() && endpoints.values().stream().flatMap(List::stream).noneMatch(EndpointBasedSearchBuilder::emptyFilterSupported)) {
+            throw new ConfigurationException("Client filters require an unfiltered REST endpoint");
+        }
+        var operation = clientFilters.isEmpty() ? nativeOperation :
+                new ClientFilterSearch(nativeOperation, parent.getObjectClass(), List.copyOf(clientFilters));
         if (relationships.isEmpty()) {
             return operation;
         }
@@ -92,12 +125,14 @@ public class RestSearchOperationBuilderImpl extends AbstractSearchOperationBuild
 
     @Override
     public EndpointBasedSearchBuilder<?,?> endpoint(String path) {
-        var builder = endpointBuilder.get(path);
-        if (builder != null) {
-            return builder;
-        }
-        builder = new EndpointBasedSearchBuilder<>(path, parent.getObjectClass());
-        endpointBuilder.put(path, builder);
+        var routes = endpoints.get(path);
+        return routes == null ? additionalEndpoint(path) : routes.getFirst();
+    }
+
+    @Override
+    public EndpointBasedSearchBuilder<?, ?> additionalEndpoint(String path) {
+        var builder = new EndpointBasedSearchBuilder<>(path, parent.getObjectClass());
+        endpoints.computeIfAbsent(path, ignored -> new ArrayList<>()).add(builder);
         builders.add(builder);
         return builder;
     }
@@ -116,7 +151,7 @@ public class RestSearchOperationBuilderImpl extends AbstractSearchOperationBuild
 
     @Override
     protected boolean isEmpty() {
-        return builders.isEmpty() && scim == null;
+        return builders.isEmpty() && (scim == null || !scim.isEnabled());
     }
 
     @Override
@@ -152,9 +187,8 @@ public class RestSearchOperationBuilderImpl extends AbstractSearchOperationBuild
             if (emptyFilterHandler == null && scim.emptyFilterSupported()) {
                 emptyFilterHandler = handler;
             }
-            if (anyFilterHandler == null && scim.anyFilterSupported()) {
-                anyFilterHandler = handler;
-            }
+            // The generic fallback ignores supports(), including an explicit ban on
+            // empty searches. SCIM already handles every translatable filter above.
         }
         return new FilterBasedSearchDispatcher<>(emptyFilterHandler, anyFilterHandler,  handlers);
     }
@@ -168,8 +202,8 @@ public class RestSearchOperationBuilderImpl extends AbstractSearchOperationBuild
     }
 
     private String endpointPath(FilterAwareSearchProcessorBuilder builder) {
-        return endpointBuilder.entrySet().stream()
-                .filter(entry -> entry.getValue() == builder)
+        return endpoints.entrySet().stream()
+                .filter(entry -> entry.getValue().contains(builder))
                 .map(Map.Entry::getKey)
                 .findFirst()
                 .orElse("?");

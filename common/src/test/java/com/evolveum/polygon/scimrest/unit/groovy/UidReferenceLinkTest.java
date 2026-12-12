@@ -116,6 +116,42 @@ public class UidReferenceLinkTest {
     }
 
     @Test
+    public void relativeReferenceTemplatesResolveAgainstTheConfiguredApiDirectory() {
+        var yaml = YAML.replace("template: /api/v3/users/{uid}",
+                "template: users/{uid}\n            resolveAgainstBase: true");
+        var json = new ObjectMapper();
+        for (String base : List.of("https://op.example.test/tenant/api/v3", "https://op.example.test/tenant/api/v3/")) {
+            var mapping = members("Group.schema.yaml", yaml, base);
+            var input = json.createObjectNode();
+            var links = input.putObject("_links").putArray("members");
+            links.addObject().put("href", "users/42").put("title", "Alice");
+            links.addObject().put("href", "/tenant/api/v3/users/A%2FB%20C%2BD");
+            links.addObject().put("href", "https://op.example.test/tenant/api/v3/users/3");
+            var references = mapping.valuesFromObject(input);
+            assertEquals(references.size(), 3);
+            var first = (ConnectorObjectReference) references.getFirst();
+            assertEquals(AttributeUtil.getNameFromAttributes(first.getValue().getAttributes()).getNameValue(), "Alice");
+            var body = json.createObjectNode();
+            mapping.toJsonNode(AttributeBuilder.build("members", references), body);
+            var directory = "https://op.example.test/tenant/api/v3/users/";
+            assertEquals(body.at("/_links/members/0/href").asString(), directory + "42");
+            assertEquals(body.at("/_links/members/1/href").asString(), directory + "A%2FB%20C%2BD");
+            assertEquals(body.at("/_links/members/2/href").asString(), directory + "3");
+            expectThrows(IllegalArgumentException.class, () -> mapping.singleValueFromAttribute(
+                    json.createObjectNode().put("href", "/tenant/api/v3/projects/42")));
+        }
+    }
+
+    @Test
+    public void resolvingAgainstBaseRequiresAnApiRelativeTemplate() {
+        for (var template : List.of("/users/{uid}", "https://op.example.test/users/{uid}", "../users/{uid}")) {
+            String yaml = YAML.replace("template: /api/v3/users/{uid}",
+                    "template: " + template + "\n            resolveAgainstBase: true");
+            expectThrows(IllegalArgumentException.class, () -> members("Group.schema.yaml", yaml, "https://op.example.test/api/"));
+        }
+    }
+
+    @Test
     public void malformedLinkTemplateFailsAtSchemaBuild() {
         expectThrows(IllegalArgumentException.class,
                 () -> members("Group.schema.yaml", YAML.replace("{uid}", "42"), null));

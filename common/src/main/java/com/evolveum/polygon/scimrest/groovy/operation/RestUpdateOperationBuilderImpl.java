@@ -6,6 +6,12 @@
  */
 package com.evolveum.polygon.scimrest.groovy.operation;
 
+import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.YamlData;
+import com.evolveum.polygon.conndev.spi.ObjectUpdateOperation;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.JsonWrites;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.MappedRest;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.Memberships;
 import com.evolveum.polygon.scimrest.groovy.endpoint.DeclarativeResponseBuilder;
 import com.evolveum.polygon.scimrest.groovy.endpoint.DeclarativeRequestBuilder;
 import com.evolveum.polygon.scimrest.groovy.endpoint.AbstractSingleObjectEndpointBuilder;
@@ -55,6 +61,40 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
 
     public RestUpdateOperationBuilderImpl(BaseOperationSupportBuilder parent) {
         super(parent);
+    }
+
+    private ObjectUpdateOperation mappedOperation;
+
+    public void operation(ObjectUpdateOperation value) {
+        if (mappedOperation != null) throw new IllegalArgumentException("Only one mapped update operation may be defined");
+        mappedOperation = value;
+    }
+
+    @Override
+    public ObjectUpdateOperation build() {
+        if (mappedOperation == null) return super.build();
+        if (!endpoints.isEmpty() || scim != null) {
+            throw new IllegalArgumentException("Mapped update cannot be combined with another handler");
+        }
+        return mappedOperation;
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void mapped(Map<String, Object> declaration) {
+        operation(new MappedRest((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::update);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void relationshipWrite(Map<String, Object> declaration) {
+        operation(new JsonWrites((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::update);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void directMemberships(Map<String, Object> declaration) {
+        operation(new Memberships((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::direct);
     }
 
     @Override
@@ -116,6 +156,16 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
         private final ResponseBuilderImpl response = new ResponseBuilderImpl();
         protected final AttributeSupport.SupportBuilder<Endpoint> supportedAttributes = new AttributeSupport.SupportBuilder<>(this);
 
+        private boolean readMerge;
+
+        @Override
+        public void updateMode(String value) {
+            if (!"readMerge".equals(value)) {
+                throw new IllegalArgumentException("Unknown update mode: " + value);
+            }
+            readMerge = true;
+        }
+
         public EndpointImpl(String path) {
             super(path);
         }
@@ -165,9 +215,23 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
                 supportedAttrs.put(attr.connId().getName(), supported.getValue().build(attr));
             }
 
+            if (readMerge) {
+                if (httpMethod != HttpMethod.PUT || !GroovyContentTypeMixin.APPLICATION_JSON.equals(request.contentType)
+                        || request.bodyTransformer != null || supportedAttrs.isEmpty()) {
+                    throw new IllegalArgumentException("readMerge needs a JSON PUT with named writable attributes");
+                }
+                for (var field : parent.getObjectClass().attributes()) {
+                    var info = field.connId();
+                    boolean selected = supportedAttrs.containsKey(info.getName());
+                    if ((info.isUpdateable() && !Uid.NAME.equals(info.getName())) != selected || selected && (!info.isReadable()
+                            || !info.isReturnedByDefault() || info.isMultiValued() || field.json() == null)) {
+                        throw new IllegalArgumentException("readMerge needs all readable writable scalar fields: " + info.getName());
+                    }
+                }
+            }
             if (GroovyContentTypeMixin.APPLICATION_JSON.equals(request.contentType) && request.bodyTransformer == null) {
                 request.bodyTransformer = new DefaultSerializationTransformer(
-                        parent.getObjectClass(), supportedAttrs,
+                        parent.getObjectClass(), supportedAttrs, readMerge,
                         ((RestConnectorContext) parent.context).lookupConverter());
             }
 
@@ -324,6 +388,7 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
 
     private record DefaultSerializationTransformer(RestObjectClassDefinition schema,
                                                    HashMap<String, AttributeSupport> supportedAttrs,
+                                                   boolean readMerge,
                                                    LookupValueConverter lookupConverter) implements Function<UpdateRequest, byte[]> {
 
         public static final JsonNodeFactory FACTORY = new JsonNodeFactory();
@@ -331,23 +396,43 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
         @Override
         public byte[] apply(UpdateRequest request) {
             var obj = FACTORY.objectNode();
+            Map<String, AttributeDelta> changes = new LinkedHashMap<>();
             for (var delta : request.attributeDeltaSet()) {
-                var definition = schema.attributeFromConnIdName(delta.getName());
+                if (changes.put(delta.getName(), delta) != null) {
+                    throw new IllegalArgumentException("Duplicate delta: " + delta.getName());
+                }
+            }
+            if (readMerge && (request.before() == null || !request.uid().equals(request.before().getUid())
+                    || !supportedAttrs.keySet().containsAll(changes.keySet()))) {
+                throw new ConnectorException("Replacement needs the matching original object and supported changes");
+            }
+            for (String name : readMerge ? supportedAttrs.keySet() : changes.keySet()) {
+                var delta = changes.get(name);
+                var definition = schema.attributeFromConnIdName(name);
                 if (definition == null) {
-                    throw new IllegalArgumentException("Unknown attribute: " + delta.getName());
+                    throw new IllegalArgumentException("Unknown attribute: " + name);
                 }
                 Attribute attr = null;
                 if (request.before() != null) {
-                    attr = request.before().getAttributeByName(delta.getName());
+                    attr = request.before().getAttributeByName(name);
                 }
-                var updated = applyDelta(delta, attr);
+                if (readMerge && (attr == null && definition.connId().isRequired()
+                        || attr != null && attr.getAttributeValueCompleteness() == AttributeValueCompleteness.INCOMPLETE)) {
+                    throw new ConnectorException("Incomplete pre-read for replacement field " + name);
+                }
+                if (attr == null && delta == null) {
+                    continue;
+                }
+                var updated = delta == null ? attr : applyDelta(delta, attr);
                 if (lookupConverter != null) {
                     var converted = lookupConverter.toNative(request.clazz(), Set.of(updated));
                     if (!converted.isEmpty()) {
                         updated = converted.iterator().next();
                     }
                 }
-                definition.json().toJsonNode(updated, obj);
+                boolean clear = delta != null && delta.getValuesToReplace() != null
+                        && delta.getValuesToReplace().isEmpty();
+                definition.json().toJsonNode(updated, obj, clear);
             }
             return obj.toPrettyString().getBytes(StandardCharsets.UTF_8);
         }
@@ -444,6 +529,9 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
             }
             var objectClass = parent.getObjectClass().objectClass();
             var scimContext = ((RestConnectorContext) parent.context).scim();
+            if (put != null && patch != null) {
+                throw new IllegalArgumentException("Select either SCIM PATCH or PUT for " + objectClass);
+            }
             if (put != null) {
                 var supported = put.supportedAttributes;
                 return new ScimPutUpdateHandler(objectClass, scimContext,
@@ -551,6 +639,14 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
         }
     }
 
+    private String scimAttributeName(String name) {
+        // Groovy scripts may already use ConnId names, while YAML uses protocol-side aliases.
+        var schema = parent.getObjectClass();
+        var attr = schema.attributeFromConnIdName(name);
+        return (attr != null ? attr : schema.requireAttribute(name, "in SCIM update"))
+                .connId().getName();
+    }
+
     private class ScimPatchBuilder implements ScimUpdateBuilder.Patch {
 
         final Set<String> supportedAttributes = new LinkedHashSet<>();
@@ -558,8 +654,9 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
 
         @Override
         public ScimUpdateBuilder.AttributeValueFilter supportedAttribute(String attribute) {
-            supportedAttributes.add(attribute);
-            return new ScimUpdateFilter(perAttribute.computeIfAbsent(attribute, k -> new AttrData()));
+            var name = scimAttributeName(attribute);
+            supportedAttributes.add(name);
+            return new ScimUpdateFilter(perAttribute.computeIfAbsent(name, k -> new AttrData()));
         }
     }
 
@@ -570,8 +667,9 @@ public class RestUpdateOperationBuilderImpl extends AbstractUpdateOperationBuild
 
         @Override
         public ScimUpdateBuilder.AttributeValueFilter supportedAttribute(String attribute) {
-            supportedAttributes.add(attribute);
-            return new ScimUpdateFilter(perAttribute.computeIfAbsent(attribute, k -> new AttrData()));
+            var name = scimAttributeName(attribute);
+            supportedAttributes.add(name);
+            return new ScimUpdateFilter(perAttribute.computeIfAbsent(name, k -> new AttrData()));
         }
     }
 

@@ -8,6 +8,7 @@ package com.evolveum.polygon.scimrest.groovy.api;
 
 import com.evolveum.polygon.conndev.build.api.DeleteOperationBuilder;
 import com.evolveum.polygon.conndev.concepts.GroovyClosures;
+import com.evolveum.polygon.conndev.annotations.Yaml;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 import org.identityconnectors.framework.common.objects.Uid;
@@ -34,6 +35,7 @@ public interface RestDeleteOperationBuilder extends RestObjectOperationBuilder<R
         return GroovyClosures.callAndReturnDelegate(value, endpoint(path));
     }
 
+    @Yaml.Sub
     Scim scim();
 
     default Scim scim(@DelegatesTo(value = Scim.class, strategy = Closure.DELEGATE_ONLY) Closure<?> value ) {
@@ -41,10 +43,14 @@ public interface RestDeleteOperationBuilder extends RestObjectOperationBuilder<R
     }
 
     interface Scim {
-
+        @Yaml.Key
+        Scim enabled(boolean enabled);
     }
 
     interface Endpoint extends EndpointBuilder.SingleObject<Uid,Void> {
+        @Yaml.Key
+        void uidQueryParameter(String value);
+
 
     }
 

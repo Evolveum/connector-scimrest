@@ -57,6 +57,13 @@ Keys:
 `scim` (object-class level)::
   `schemaUri`, `name` (the SCIM resource name), `onlyExplicitlyListed`, `flatten` (a list of complex attribute names to flatten, or a single name), and `extensions` (alias → SCIM schema URI, or a mapping with a required `uri` and an optional `flatten` list)
 
+`scim.discoveredOperations` (object-class level)::
+  Selects default SCIM handlers from `search`, `create`, `update` and `delete`.
+  Setting this key on any class limits discovery to the classes that specify it.
+  An empty list selects the resource and requires explicit declarations for all its operations.
+  Omitting this key everywhere preserves automatic discovery of all resources and their default handlers.
+  The `onlyExplicitlyListed` flag controls attribute discovery separately.
+
 `attributes.<name>`::
   One attribute — see the attribute keys below
 
@@ -103,6 +110,33 @@ attributes:
 The counterpart of the Groovy `json { path { type JSON_POINTER; value "/emails/0/value" } }` / `scim { path "..." }` DSL. The expression is parsed lazily, so an invalid expression fails at schema build time with the file location.
 
 The YAML schema is fully literal: the builder deliberately gets no runtime context, so context-dependent Groovy fails fast at load time.
+
+=== Instance-relative REST references
+
+Set `resolveAgainstBase` to `true` for a service that expects absolute links built from the configured API directory.
+The template must be a relative path ending in `/{uid}`.
+The UID is encoded as one path segment.
+
+[source,yaml]
+----
+objectClasses:
+  Group:
+    references:
+      members:
+        objectClass: User
+        multiValued: true
+        json:
+          path: $._links.members
+          referenceBy:
+            uidFrom: href
+            nameFrom: title
+            template: users/{uid}
+            resolveAgainstBase: true
+----
+
+With a base address of `https://example.test/tenant/api`, a reference to UID `42` is written as `https://example.test/tenant/api/users/42`.
+Read responses can contain an absolute link, a root-relative path or a path relative to the API directory.
+The optional `nameFrom` field supplies the display name for the reference.
 
 == Operation documents
 
@@ -318,6 +352,139 @@ objectClasses:
   Plain attribute names, a fixed value (`{ name, value }`), or a value transition (`{ name, transition: { from, to } }` — accepted but not enforced yet; a transition-only entry matches no requests)
 
 See create, update, and delete for the operation semantics.
+
+==== Caller-supplied names, replacement updates and query identifiers
+
+An API can accept a caller-supplied name in the path and return HTTP 204.
+Set `namePathCreate` to `exact` or `lowercase` on a JSON POST endpoint.
+The connector checks that the name is a single path segment and, in lowercase mode, already lowercase.
+It issues a GET at that path first.
+HTTP 200 indicates a duplicate, and only HTTP 404 permits the POST.
+The server must enforce create-only behavior if a concurrent client can create the same name.
+
+[source,yaml]
+----
+objectClasses:
+  Account:
+    create:
+      endpoints:
+        - method: POST
+          path: accounts/{id}
+          namePathCreate: lowercase
+          request: {contentType: application/json}
+    update:
+      endpoints:
+        - method: PUT
+          path: accounts/{id}
+          updateMode: readMerge
+          supportedAttributes: [description, comment]
+          request: {contentType: application/json}
+    delete:
+      endpoints:
+        - method: DELETE
+          path: accounts
+          uidQueryParameter: accountId
+----
+
+`readMerge` requires a single-object search by UID and all writable fields in `supportedAttributes`.
+The fields must be readable, single-valued, and returned by default.
+The PUT preserves unchanged modeled values from the read.
+Concurrent changes between the read and PUT can still be lost.
+For explicit empty scalar replacements, the default wire value is JSON null.
+Use `json: {clearValue: ''}` on the schema attribute when the service expects an empty string.
+On DELETE, `uidQueryParameter` places the UID in the named query parameter alongside static parameters.
+
+==== Requests and responses with a different wire format
+
+Choose one mapping per operation.
+The mapping replaces the operation's `endpoints` list.
+Field maps use ConnId attribute names, including `__NAME__`.
+A projected JSON create can send constants and nested properties and decode the result from a JSON pointer.
+
+[source,yaml]
+----
+objectClasses:
+  Ticket:
+    create:
+      jsonMapping:
+        path: catalog/{item}/order
+        pathParameters: {item: catalogItemId}
+        method: POST
+        fields: {__NAME__: /variables/title}
+        constants: {/quantity: 1}
+        responsePointer: /result
+----
+
+Each path parameter names a configuration property.
+If the response object omits the name, the connector keeps the submitted name.
+A response object must contain a UID.
+An empty successful response must identify the object in a Location header.
+
+For form requests, `mapped` supports application status codes inside HTTP responses.
+The example returns the submitted name as the UID after a successful acknowledgement.
+
+[source,yaml]
+----
+objectClasses:
+  Account:
+    create:
+      mapped:
+        path: accounts
+        method: POST
+        fields: {__NAME__: user}
+        identity: __NAME__
+        response:
+          codePointer: /meta/code
+          successCodes: [100]
+          errors: {alreadyExists: [102]}
+----
+
+On update, `mode: keyValue`, `keyParameter`, and `valueParameter` send each changed scalar as a separate form.
+An `actions` entry supplies an attribute, its matching value and the route to invoke.
+Search endpoints accept the same status rules under `responseMapping`, with a `pointer` selecting the result.
+For `shape: identifiers` set `uidPointer` and `namePointer` to place each string identifier in a row.
+For `shape: objectMap` each key supplies the row's UID.
+On single-object responses, `identityFromRequest: true` derives identity from the final path segment.
+Conflicting identities fail the read.
+
+==== Relationship operations
+
+For a server that replaces an entire array, declare `collectionReplacement` at object-class level.
+The connector computes the desired set from typed references and skips unchanged collections.
+
+[source,yaml]
+----
+objectClasses:
+  Account:
+    collectionReplacement:
+      attribute: roleRefs
+      targetType: Role
+      minItems: 1
+      create: {attribute: roles}
+      read: {path: 'accounts/{id}', collection: roles}
+      write:
+        path: accounts/{id}
+        method: PUT
+        collection: roles
+        preserveObject: true
+        statuses: [204]
+----
+
+`preserveObject` includes other properties of the current object in the write.
+The optional `create.attribute` applies the same minimum to the initial collection.
+
+For separate membership routes, use `update.directMemberships` keyed by reference attribute.
+Each entry declares a target type, a lookup and the add and remove routes.
+For join tables, `create.relationshipWrite` and `update.relationshipWrite` combine scalar field mappings with a `memberships` map.
+Each join entry identifies the source, target and join record fields.
+A batch response must account for each submitted item exactly once.
+After partial or uncertain writes, read the current state before retrying.
+
+Use `scopedResource` at object-class level when each parent has a collection of numbered children.
+It supplies search, create, update and delete together.
+Declare the `collectionPath` with a `{parent}` placeholder, the parent and member reference bindings, JSON identity and name pointers, page parameters and the writable integer field with its bounds.
+The ConnId UID combines the numeric parent and child IDs, for example `14:8`.
+UID and reference filters retain this parent scope.
 
 == Authentication
 

@@ -7,6 +7,7 @@
 package com.evolveum.polygon.scimrest.impl.scim;
 
 import com.evolveum.polygon.conndev.api.ContextLookup;
+import com.evolveum.polygon.conndev.api.AttributePath;
 import com.evolveum.polygon.scimrest.config.ScimClientConfiguration;
 import com.evolveum.polygon.scimrest.impl.scim.flatten.ComplexFlattenStrategy;
 import com.evolveum.polygon.scimrest.impl.scim.flatten.ScimFlattenStrategies;
@@ -379,6 +380,18 @@ public class ScimSchemaTranslator {
                 throw new ConfigurationException(String.format(
                         "Attribute path '%s' not found in the SCIM schema of resource '%s' — check the attribute's SCIM mapping",
                         path.actual(), scim.resource().getName()));
+            }
+            // An unfiltered path such as emails.value selects a field across the
+            // array. A filtered path (emails[primary eq true].value) selects one entry.
+            var components = path.actual().components();
+            if (components.size() >= 2 && components.getLast() instanceof AttributePath.Attribute
+                    && components.get(components.size() - 2) instanceof AttributePath.Attribute
+                    && !attrDef.isMultiValued()) {
+                var parent = scim.findAttributeDefinition(
+                        new AttributePath(List.copyOf(components.subList(0, components.size() - 1))));
+                if (parent != null && parent.isMultiValued() && parent.getType() == AttributeDefinition.Type.COMPLEX) {
+                    attr.projectScimArray();
+                }
             }
             applyAttributeRules(scim, attrDef, objectClass, attr);
         }

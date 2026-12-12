@@ -13,6 +13,7 @@ import com.evolveum.polygon.conndev.build.api.SearchScriptBuilder;
 import com.evolveum.polygon.conndev.concepts.GroovyClosures;
 import com.evolveum.polygon.conndev.annotations.Script;
 import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.SearchOptionsHandler;
 import com.evolveum.polygon.scimrest.groovy.api.scim.ScimSearchBuilder;
 import com.evolveum.polygon.scimrest.yaml.binding.AttributeResolversHandler;
 import com.evolveum.polygon.scimrest.yaml.binding.CustomSearchHandler;
@@ -22,7 +23,22 @@ import groovy.lang.DelegatesTo;
 
 public interface RestSearchOperationBuilder extends SearchOperationBuilder, RelationshipOperationBuilder<RelationshipReadBuilder> {
 
+    RestSearchOperationBuilder attributeReadback(RestSearchOptions.Readback declaration);
+    RestSearchOperationBuilder clientFilter(String attribute, String operator);
+
+    @Yaml.Custom(SearchOptionsHandler.Readback.class)
+    default void attributeReadback() {}
+
+    @Yaml.Custom(SearchOptionsHandler.ClientFilters.class)
+    default void clientFilters() {}
+
+
     RestSearchEndpointBuilder endpoint(String path);
+
+    /** An independent filter route on a path already used by another route in this declaration. */
+    default RestSearchEndpointBuilder additionalEndpoint(String path) {
+        return endpoint(path);
+    }
 
     /**
     Resolves an existing multivalued reference attribute from a separate, paginated membership endpoint scoped to the current object's UID.
@@ -87,6 +103,7 @@ public interface RestSearchOperationBuilder extends SearchOperationBuilder, Rela
         return GroovyClosures.callAndReturnDelegate(definition, custom());
     }
 
+    @Yaml.Sub
     ScimSearchBuilder scim();
 
     default ScimSearchBuilder scim(@DelegatesTo(value = ScimSearchBuilder.class, strategy = Closure.DELEGATE_ONLY)

@@ -12,6 +12,8 @@ import com.evolveum.polygon.conndev.json.JsonAttributeMapping;
 import com.evolveum.polygon.conndev.spi.ValueMapping;
 import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.common.objects.Attribute;
+import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -24,12 +26,20 @@ import java.util.List;
 
 public class ScimAttributeMapping extends JsonAttributeMapping {
 
+    private final boolean projected;
+
     public ScimAttributeMapping(AttributePathDeclaration<?,?> path, ValueMapping<Object, JsonNode> mapping) {
         this(path, mapping, false);
     }
 
     public ScimAttributeMapping(AttributePathDeclaration<?,?> path, ValueMapping<Object, JsonNode> mapping, boolean multiValued) {
+        this(path, mapping, multiValued, false);
+    }
+
+    ScimAttributeMapping(AttributePathDeclaration<?,?> path, ValueMapping<Object, JsonNode> mapping,
+                         boolean multiValued, boolean arrayProjection) {
         super(path, mapping, multiValued);
+        projected = arrayProjection && multiValued;
         if (mapping == null) {
             // Without a value mapping every read/write of this attribute would NPE at runtime.
             throw new ConfigurationException(
@@ -63,7 +73,61 @@ public class ScimAttributeMapping extends JsonAttributeMapping {
         if (effective == null) {
             return null;
         }
-        return effective.resolve(object, NULLABLE_PATH_RESOLVER);
+        if (!projected) {
+            return effective.resolve(object, NULLABLE_PATH_RESOLVER);
+        }
+        var entries = parentPath(effective).resolve(object, NULLABLE_PATH_RESOLVER);
+        var values = object.arrayNode();
+        if (entries == null || entries.isNull()) {
+            return values;
+        }
+        if (!entries.isArray()) {
+            throw new InvalidAttributeValueException("Expected a SCIM array for " + scimPath());
+        }
+        for (var entry : entries) {
+            var value = entry.get(projectedField());
+            if (value == null || value.isNull() || !value.isValueNode()) {
+                throw new InvalidAttributeValueException("Invalid entry for " + scimPath());
+            }
+            if (connIdType() == Integer.class && (!value.isIntegralNumber() || !value.canConvertToInt())) {
+                throw new InvalidAttributeValueException("Expected an integer for " + scimPath());
+            }
+            if (connIdType() == String.class && value.isIntegralNumber()) {
+                values.add(value.asString());
+            } else {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    private static AttributePath parentPath(AttributePath path) {
+        var components = path.components();
+        return new AttributePath(List.copyOf(components.subList(0, components.size() - 1)));
+    }
+
+    public boolean isArrayProjection() {
+        return projected;
+    }
+
+    public String projectedField() {
+        return ((AttributePath.Attribute) path().components().getLast()).name();
+    }
+
+    public String projectedPath() {
+        return ScimPathFormat.INSTANCE.serialize(parentPath(path()));
+    }
+
+    /** Preserve object and array shape even for a single value or an empty replacement. */
+    public ArrayNode projectedEntries(Collection<?> values) {
+        var entries = JsonNodeFactory.instance.arrayNode();
+        for (var value : wireValues(values)) {
+            if (value == null || value.isNull() || !value.isValueNode()) {
+                throw new InvalidAttributeValueException("Invalid value for " + scimPath());
+            }
+            entries.addObject().set(projectedField(), value);
+        }
+        return entries;
     }
 
     /**
@@ -125,6 +189,17 @@ public class ScimAttributeMapping extends JsonAttributeMapping {
     public void toJsonNode(Attribute attribute, ObjectNode parent) {
         var effective = effectivePath();
         if (effective == null) {
+            return;
+        }
+        if (projected) {
+            var current = parent;
+            var parts = parentPath(effective).components();
+            for (int i = 0; i < parts.size() - 1; i++) {
+                current = current.withObject(((AttributePath.Attribute) parts.get(i)).name());
+            }
+            var name = ((AttributePath.Attribute) parts.getLast()).name();
+            var values = attribute.getValue();
+            current.set(name, projectedEntries(values == null ? List.of() : values));
             return;
         }
         var filterIndex = indexOfFirstValueFilter(effective);

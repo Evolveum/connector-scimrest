@@ -9,15 +9,21 @@ This document is part of the SCIM 2.0 connector tutorial. See the framework intr
 For a discovered object class, search works out of the box — no operation script is required. The built-in handler supports:
 
 * *retrieve by UID* — a single-value `Equals` filter on `__UID__` issues a `GET {resource endpoint}/{id}` and returns the single object
-* *list all* — the empty filter issues offset-paginated `GET {resource endpoint}` requests (page size 25) until all results are processed
+* *list all* — the empty filter issues offset-paginated `GET {resource endpoint}` requests until all results are processed or the results handler stops the search
 * *server-side filtering* — any other filter is translated to the SCIM `filter` query parameter (RFC 7644 §3.4.2.2) and sent with the list request
+
+Set `search.scim.pageSize` in YAML or `pageSize` in the Groovy `scim` block to request a positive number of resources per page.
+The default is 25.
+The first request starts at `startIndex=1`.
+If the server returns fewer resources than requested, the next request advances by the number received.
+For example, when a server caps a request for 100 resources at 50 and reports more results, the next request starts at 51.
 
 === Filter translation
 
 The ConnId filter tree is rendered into a canonical SCIM filter expression (including value escaping):
 
 |===
-| `EqualsFilter`| `q`
+| `EqualsFilter`| `eq`
 | `ContainsFilter` | `co` (string values only)
 | `StartsWithFilter`| `sw`
 | `EndsWithFilter`| `ew`
@@ -34,7 +40,10 @@ The ConnId filter tree is rendered into a canonical SCIM filter expression (incl
 
 == Declaring supported filters
 
-You can declare which filters a SCIM server supports; declarations narrow what the handler accepts (by default the handler accepts any translatable filter):
+By default, the handler accepts any translatable filter.
+To restrict server-side searches in YAML, set `search.scim.limitations.supportedFilters` to a nonempty list of expressions like `id eq ?` and `userName co ?`.
+Each expression matches a single value.
+In Groovy, use the filter specification API.
 
 [source,groovy]
 ----
@@ -51,8 +60,7 @@ objectClass("User") {
 }
 ----
 
-* Declaring any `supportedFilter` disables the accept-any default — from then on only the declared specifications are accepted, and the empty (list-all) filter as well, unless `emptyFilterSupported true` is set.
-* To disable list-all, declare at least one `supportedFilter` and leave `emptyFilterSupported` off.
+* Once you declare a supported filter, the handler accepts only the listed specifications. Set `emptyFilterSupported` to `true` to allow list-all searches as well.
 * The `attribute(name)` names are the protocol (SCIM) attribute names; the specification is matched against the ConnId filter.
 * Filters are translated to the SCIM `filter` expression automatically — there is no per-filter request-mapping hook. The closure form `supportedFilter(spec) { ... }` is accepted, but the closure carries no mapping behavior.
 

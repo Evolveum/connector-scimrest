@@ -15,6 +15,7 @@ import com.evolveum.polygon.scimrest.groovy.api.RestSearchEndpointBuilder;
 import com.evolveum.polygon.scimrest.groovy.api.RestSearchOperationBuilder;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 
 /**
  * Binds a search {@code endpoints:} block. Each list item names an endpoint by its required
@@ -32,10 +33,13 @@ public class SearchEndpointsHandler implements CustomYamlHandler {
             throw new IllegalArgumentException("The search 'endpoints' block requires a search operation builder, got: "
                     + target.getClass().getName());
         }
+        var paths = new HashSet<String>();
         for (var item : value.elements()) {
             var path = requireScalar(item, "path");
             var method = optionalScalar(item, "method");
-            var endpoint = search.endpoint(path);
+            // A collection GET and a point lookup by query can share a path and differ in
+            // both response shape and paging. Keep the two route definitions independent.
+            var endpoint = paths.add(path) ? search.endpoint(path) : search.additionalEndpoint(path);
             if (method != null) {
                 endpoint.httpOperation(HttpMethod.valueOf(method.toUpperCase()));
             }

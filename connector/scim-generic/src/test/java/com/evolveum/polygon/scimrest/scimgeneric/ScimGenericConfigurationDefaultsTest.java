@@ -6,7 +6,12 @@
  */
 package com.evolveum.polygon.scimrest.scimgeneric;
 
+import org.identityconnectors.framework.common.exceptions.ConfigurationException;
+import org.identityconnectors.framework.spi.ConfigurationProperty;
 import org.testng.annotations.Test;
+
+import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import static org.testng.Assert.assertEquals;
 
@@ -16,6 +21,30 @@ import static org.testng.Assert.assertEquals;
  * honouring an explicit configuration value.
  */
 public class ScimGenericConfigurationDefaultsTest {
+
+    @Test
+    public void baseUrlIsRequiredForTheStandaloneConnector() throws NoSuchMethodException {
+        var property = ScimGenericConfiguration.class.getMethod("getScimBaseUrl")
+                .getAnnotation(ConfigurationProperty.class);
+        assertTrue(property.required());
+        var configuration = new ScimGenericConfiguration();
+        var connector = new ScimGenericConnector();
+        for (String invalid : new String[]{null, "", "  ", "/scim", "https:", "https://example.test/scim?query"}) {
+            configuration.setScimBaseUrl(invalid);
+            expectThrows(ConfigurationException.class, configuration::validate);
+            expectThrows(ConfigurationException.class, () -> connector.init(configuration));
+        }
+    }
+
+    @Test
+    public void anonymousDiscoveryDoesNotRequireRestConfiguration() {
+        var configuration = new ScimGenericConfiguration();
+        configuration.setScimBaseUrl("https://example.test/scim/v2");
+        configuration.validate();
+        var connector = new ScimGenericConnector();
+        connector.init(configuration);
+        connector.dispose();
+    }
 
     @Test
     public void flattenFlagsDefaultToTrue() {

@@ -10,10 +10,20 @@ package com.evolveum.polygon.scimrest.groovy.api.scim;
 import com.evolveum.polygon.conndev.concepts.GroovyClosures;
 import com.evolveum.polygon.conndev.annotations.Script;
 import com.evolveum.polygon.conndev.build.api.SearchHandlerBuilder;
+import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.ScimSupportedFiltersHandler;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 
 public interface ScimSearchBuilder extends ScimOperationBuilder<ScimSearchBuilder.Limitations, ScimSearchBuilder> {
+
+    /** Number of resources requested from the server at a time (default 25). */
+    @Yaml.Key
+    ScimSearchBuilder pageSize(int count);
+
+    @Override
+    @Yaml.Sub
+    Limitations limitations();
 
     @Override
     default Limitations limitations(@DelegatesTo(value = Limitations.class, strategy = Closure.DELEGATE_ONLY)
@@ -23,6 +33,9 @@ public interface ScimSearchBuilder extends ScimOperationBuilder<ScimSearchBuilde
     }
 
     interface Limitations extends ScimOperationBuilder.Limitations, SearchHandlerBuilder<Limitations> {
+        @Yaml.Custom(ScimSupportedFiltersHandler.class)
+        default void supportedFilters() {
+        }
 
     }
 

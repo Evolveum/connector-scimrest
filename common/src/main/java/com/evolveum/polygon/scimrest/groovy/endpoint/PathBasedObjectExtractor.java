@@ -8,6 +8,7 @@ package com.evolveum.polygon.scimrest.groovy.endpoint;
 
 import com.evolveum.polygon.conndev.api.AttributePathDeclaration;
 import com.evolveum.polygon.conndev.json.JsonAttributeMapping;
+import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
@@ -28,8 +29,20 @@ public record PathBasedObjectExtractor<BF, OF>(AttributePathDeclaration<?, ?> de
 
     @Override
     public Iterable<OF> extractObjects(HttpResponse<BF> response) {
+        return extract(response, false);
+    }
+
+    /** Collection routes must distinguish an empty array from a missing or malformed response. */
+    public Iterable<OF> extractCollection(HttpResponse<BF> response) {
+        return extract(response, true);
+    }
+
+    private Iterable<OF> extract(HttpResponse<BF> response, boolean requireArray) {
         var resolved = declaration.actual().resolve(
                 (JsonNode) response.body(), JsonAttributeMapping.NULLABLE_PATH_RESOLVER);
+        if (requireArray && !(resolved instanceof ArrayNode)) {
+            throw new ConnectorException("Expected a result array at " + declaration.actual());
+        }
         if (resolved == null) {
             return List.of();
         }

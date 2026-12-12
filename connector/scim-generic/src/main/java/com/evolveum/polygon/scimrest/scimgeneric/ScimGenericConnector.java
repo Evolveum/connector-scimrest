@@ -8,6 +8,7 @@ package com.evolveum.polygon.scimrest.scimgeneric;
 
 import com.evolveum.polygon.scimrest.groovy.impl.ManifestBasedConnector;
 import org.identityconnectors.framework.spi.ConnectorClass;
+import org.identityconnectors.framework.spi.Configuration;
 
 /**
  * SCIM2 Generic connector. Behaves exactly like the shared {@link ManifestBasedConnector} but is
@@ -18,4 +19,11 @@ import org.identityconnectors.framework.spi.ConnectorClass;
         configurationClass = ScimGenericConfiguration.class,
         messageCatalogPaths = "Messages")
 public class ScimGenericConnector extends ManifestBasedConnector {
+    @Override
+    public void init(Configuration configuration) {
+        if (configuration instanceof ScimGenericConfiguration scim) {
+            scim.validate();
+        }
+        super.init(configuration);
+    }
 }

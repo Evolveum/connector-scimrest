@@ -94,6 +94,11 @@ public class RestObjectClassDefinitionBuilder extends BaseObjectClassDefinitionB
         return this.scim;
     }
 
+    /** Inspect discovery settings without creating a SCIM mapping on a REST class. */
+    public ScimMapping declaredScimMapping() {
+        return scim;
+    }
+
     @Override
     public ScimMapping scim(@DelegatesTo(ScimMapping.class) Closure<?> closure) {
         return GroovyClosures.callAndReturnDelegate(closure, scim());
@@ -115,6 +120,7 @@ public class RestObjectClassDefinitionBuilder extends BaseObjectClassDefinitionB
         private String schemaUri;
         private String name;
         private boolean onlyExplicitlyListed = false;
+        private List<String> discoveredOperations;
         private Map<String, ExtensionBuilder> extensions = new LinkedHashMap<>();
         private final List<String> flatten = new ArrayList<>();
 
@@ -185,6 +191,22 @@ public class RestObjectClassDefinitionBuilder extends BaseObjectClassDefinitionB
         public ScimMapping onlyExplicitlyListed(boolean value) {
             onlyExplicitlyListed = value;
             return this;
+        }
+
+        @Override
+        public ScimMapping discoveredOperations(List<String> operations) {
+            if (operations == null || operations.stream().anyMatch(java.util.Objects::isNull)
+                    || !List.of("search", "create", "update", "delete").containsAll(operations)
+                    || operations.stream().distinct().count() != operations.size()) {
+                throw new IllegalArgumentException("Expected distinct SCIM operations from search, create, update and delete");
+            }
+            discoveredOperations = List.copyOf(operations);
+            return this;
+        }
+
+        @Override
+        public List<String> discoveredOperations() {
+            return discoveredOperations;
         }
 
         @Override

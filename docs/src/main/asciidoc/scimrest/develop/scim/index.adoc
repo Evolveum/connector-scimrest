@@ -18,7 +18,7 @@ The SCIM 2.0 connector tutorial is organized as progressive steps:
 
 == Get started with SCIM 2.0 framework
 
-The SCIMREST Framework provides built-in support for SCIM 2.0 protocol, handling schema discovery, filtering, and standard operations while allowing customization through Groovy DSLs.
+The SCIMREST Framework provides built-in support for SCIM 2.0 protocol, handling schema discovery, filtering, and standard operations while allowing customization through YAML documents and Groovy scripts.
 
 === SCIM 2.0 specific features
 
@@ -30,6 +30,32 @@ The framework includes:
 * *Customizable* - Override default behavior with Groovy DSLs when needed
 
 
+
+== Configure SCIM operations in YAML
+
+For a discovered `User` resource, this operation document uses the server's resource endpoint for all four operations.
+
+[source,yaml]
+----
+objectClasses:
+  User:
+    search:
+      scim:
+        pageSize: 100
+        limitations:
+          emptyFilterSupported: true
+          supportedFilters: ['id eq ?', 'userName co ?']
+    create: {scim: {}}
+    update:
+      scim:
+        patch:
+          supportedAttributes: [emails, active, userName]
+    delete: {scim: {}}
+----
+
+Here, `id eq ?` enables lookup by UID, `userName co ?` accepts a substring filter, and `emptyFilterSupported` permits listing users.
+Use `scim: {}` for the default behavior or `scim: {enabled: false}` to disable a built-in operation.
+Choose one update method, `patch` or `put`, and list the writable attributes using their names in the schema document.
 
 == Initial development steps
 

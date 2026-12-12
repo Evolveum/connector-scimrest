@@ -10,6 +10,7 @@ import com.evolveum.polygon.conndev.build.api.ObjectClassSchemaBuilder;
 import com.evolveum.polygon.conndev.annotations.Yaml;
 import com.evolveum.polygon.scimrest.yaml.binding.ScimExtensionMappingHandler;
 import com.evolveum.polygon.scimrest.yaml.binding.ScimFlattenListHandler;
+import com.evolveum.polygon.scimrest.yaml.binding.YamlData;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 
@@ -194,6 +195,18 @@ public interface RestObjectClassSchemaBuilder extends ObjectClassSchemaBuilder<
          */
         @Yaml.Key
         ScimMapping onlyExplicitlyListed(boolean value);
+
+        /**
+         * Selects the default SCIM handlers to register for this resource. Once any class uses
+         * this key discovery is limited to the classes using it, including an empty list for
+         * a class whose operations are all explicit. Without the key discovery stays dynamic.
+         */
+        @Yaml.Key
+        @Yaml.ValueParser(YamlData.class)
+        ScimMapping discoveredOperations(List<String> operations);
+
+        /** Null means the discovery policy has not been specified. */
+        List<String> discoveredOperations();
 
         /**
          * Adds a complex attribute to the per-object-class flatten set: the attribute is

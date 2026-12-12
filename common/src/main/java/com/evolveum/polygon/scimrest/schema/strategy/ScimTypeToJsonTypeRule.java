@@ -26,7 +26,9 @@ public class ScimTypeToJsonTypeRule implements ScimAttributeMappingRule {
 
     @Override
     public boolean checkIfApplicable(ScimAttributeMappingRule.Context context, RestObjectClassSchemaBuilder objectClass, RestAttributeBuilder<RestReferenceAttributeBuilder> attribute) {
-        return context.attribute() != null;
+        // An explicit wire type is authoritative even when discovery reports a different
+        // primitive type (e.g. active declared as boolean, advertised as string).
+        return context.attribute() != null && attribute.scim().type() == null;
     }
 
     @Override

@@ -45,6 +45,13 @@ public class RestAttributeBuilderImpl extends BaseAttributeBuilder<
 
     String nativeType;
     ScimBuilder scim;
+    private boolean scimArrayProjection;
+
+    /** Set by SCIM discovery when the penultimate path component is a complex array. */
+    public void projectScimArray() {
+        scimArrayProjection = true;
+    }
+
     LookupBuilder lookup;
 
     @Override
@@ -241,7 +248,7 @@ public class RestAttributeBuilderImpl extends BaseAttributeBuilder<
                 if (connIdTypeOverride != null) {
                     implementation = ValueTypeOverrideMapping.of(connIdTypeOverride, implementation);
                 }
-                return new ScimAttributeMapping(path, implementation, isMultiValued());
+                return new ScimAttributeMapping(path, implementation, isMultiValued(), scimArrayProjection);
             }
             return null;
         }

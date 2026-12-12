@@ -89,6 +89,7 @@ public class ScimContext implements RetrievableContext {
     private JsonNode providerConfig;
 
     private Map<String, ScimResourceContext> resources = new HashMap<>();
+    private Map<String, List<String>> discoveredOperations = Map.of();
 
     private Map<String, SchemaResource> schemas = new HashMap<>();
 
@@ -371,11 +372,40 @@ public class ScimContext implements RetrievableContext {
     }
 
     /**
+     * Select before correlation, including when a discovery endpoint fell back to the core
+     * schemas. A class with an empty list participates in discovery with no default handlers.
+     * A generic connector declares no policy and keeps all discovered resources and handlers.
+     */
+    private void selectResources(RestSchemaBuilderImpl schemaBuilder) {
+        var defaults = new HashMap<String, List<String>>();
+        for (var objectClass : schemaBuilder.allObjectClasses()) {
+            var mapping = objectClass.declaredScimMapping();
+            if (mapping == null || mapping.discoveredOperations() == null) {
+                continue;
+            }
+            String name = mapping.name();
+            var resource = resources.get(name);
+            if (resource == null || resource.primarySchema() == null
+                    || mapping.schemaUri() != null && !mapping.schemaUri().equals(resource.schemaUri().toString())) {
+                throw new ConfigurationException("Expected SCIM resource and schema not found: " + name);
+            }
+            if (defaults.putIfAbsent(name, mapping.discoveredOperations()) != null) {
+                throw new ConfigurationException("Multiple object classes declare SCIM resource " + name);
+            }
+        }
+        if (!defaults.isEmpty()) {
+            resources.keySet().retainAll(defaults.keySet());
+        }
+        discoveredOperations = Map.copyOf(defaults);
+    }
+
+    /**
      * Populates the given schema builder from the discovered SCIM resources.
      *
      * @return the translator used, so the caller can apply its rules before {@code build()}
      */
     public ScimSchemaTranslator contributeToSchema(RestSchemaBuilderImpl schemaBuilder) {
+        selectResources(schemaBuilder);
         // The translator resolves the effective flatten strategies per object class: the
         // connector-level SCIM Mapping properties extended by each object class'
         // scim { flatten ... } list (see ScimFlattenStrategies#forObjectClass).
@@ -436,22 +466,12 @@ public class ScimContext implements RetrievableContext {
 
     public void contributeToHandlers(RestHandlerBuilder handlerBuilder) {
         for (var resource : resources.values()) {
-            // FIXME: Probably we should have list of resources to ignore
             var ocBuilder = handlerBuilder.objectClass(objectClassForResource(resource));
-
-            var searchBuilder = ocBuilder.searchBuilder();
-
-            //var getManuallyImplemented = searchBuilder.getAlreadyImplemented();
-
-            var scim = searchBuilder.scim();
-            if (scim.isEnabled()) {
-                // SCIM Configuration
-            }
-
-            // make sure scim create, update and delete builders are initalized if scripts did not modify them
-            ocBuilder.create().scim();
-            ocBuilder.update().scim();
-            ocBuilder.delete().scim();
+            var defaults = discoveredOperations.get(resource.resource().getName());
+            if (defaults == null || defaults.contains("search")) ocBuilder.search().scim();
+            if (defaults == null || defaults.contains("create")) ocBuilder.create().scim();
+            if (defaults == null || defaults.contains("update")) ocBuilder.update().scim();
+            if (defaults == null || defaults.contains("delete")) ocBuilder.delete().scim();
         }
         
         // Contribute dev handlers if developmentMode is enabled

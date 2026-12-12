@@ -36,10 +36,18 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
     private final Set<FilterSpecification> supportedFilters;
     private final ScimFilterTranslator filterTranslator;
 
+    private static final int DEFAULT_PAGE_SIZE = 25;
+    private final int pageSize;
     private final boolean supportsEmptyFilter;
     private final boolean supportsAnyFilter;
 
     public ScimSearchHandler(RestObjectClassDefinition objectClass, boolean emptySupported, boolean anyFilterSupported, Set<FilterSpecification> supportedFilters) {
+        this(objectClass, emptySupported, anyFilterSupported, supportedFilters, DEFAULT_PAGE_SIZE);
+    }
+
+    private ScimSearchHandler(RestObjectClassDefinition objectClass, boolean emptySupported,
+                              boolean anyFilterSupported, Set<FilterSpecification> supportedFilters, int pageSize) {
+        this.pageSize = pageSize;
         this.objectClass = objectClass;
         this.supportsEmptyFilter = emptySupported;
         this.supportsAnyFilter = anyFilterSupported;
@@ -52,43 +60,36 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
         ResultsHandler effectiveHandler = converter == null
                 ? handler
                 : obj -> handler.handle(converter.toUserFacing(objectClass.objectClass(), obj));
-        var shouldContinue = true;
-        var currentPage = 1;
-        var pageLimit = 25; // FIXME: Make this configurable from builders.
-        var totalProcessed = 0;
-
+        int startIndex = 1;
         var scim = context.scimClient();
         var resource = context.resourceForObjectClass(objectClass.objectClass());
         var scimFilter = query == null ? null : filterTranslator.translate(query);
         try {
-            do {
-                var batchProcessed = 0;
-
+            while (true) {
                 var response = scim.searchRequest(resource.relativeEndpoint())
                         .filter(scimFilter)
-                        .page(currentPage,pageLimit)
+                        .page(startIndex, pageSize)
                         .invoke(GenericScimResource.class);
-
-                var remoteObjs = response.getResources();
-
-                for (var remoteObj : remoteObjs) {
-                    ConnectorObject obj = deserializeFromRemote(remoteObj);
-                    effectiveHandler.handle(obj);
-                    batchProcessed++;
+                var rows = response.getResources();
+                if (!rows.isEmpty() && response.getStartIndex() != null && response.getStartIndex() != startIndex) {
+                    throw new ConnectorException("SCIM search returned startIndex " + response.getStartIndex()
+                            + " when requesting " + startIndex);
                 }
-                BatchAwareResultHandler.batchFinished(effectiveHandler);
-                totalProcessed += batchProcessed;
-                // TODO: Add support for cursor-based continuation https://developer.zendesk.com/api-reference/introduction/pagination/#using-offset-pagination
-                // TODO: Maybe paging and cursor API could be merged to being two different implentations of cursor
-                if (batchProcessed == 0) {
-                    shouldContinue = false;
+                for (var remoteObj : rows) {
+                    if (!effectiveHandler.handle(deserializeFromRemote(remoteObj))) {
+                        BatchAwareResultHandler.batchFinished(handler);
+                        return;
+                    }
                 }
-                var totalCount = response.getTotalResults();
-                if (totalCount >= 0 && totalProcessed >= totalCount) {
-                    shouldContinue = false;
+                BatchAwareResultHandler.batchFinished(handler);
+                // RFC 7644 startIndex is one-based. A server may cap count below our request.
+                startIndex = Math.addExact(startIndex, rows.size());
+                int total = response.getTotalResults();
+                if (rows.isEmpty() || (total >= 0 && startIndex > total)
+                        || (total < 0 && rows.size() < pageSize)) {
+                    return;
                 }
-                currentPage++;
-            } while (shouldContinue);
+            }
         } catch (Exception e) {
             // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
             // ProcessingException, so the typed error must be recovered from the cause chain.
@@ -105,7 +106,7 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
                 throw (ConnectorException) e;
             }
             throw new ConnectorException(
-                    "SCIM search failed at " + resource.relativeEndpoint() + ", page " + currentPage
+                    "SCIM search failed at " + resource.relativeEndpoint() + ", startIndex " + startIndex
                             + ": " + HttpExceptionMapper.causeMessage(e), e);
         }
     }
@@ -154,10 +155,10 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
         var resource = context.resourceForObjectClass(objectClass.objectClass());
 
         try {
-            var remoteObj = scim.retrieveRequest(resource.relativeEndpoint(), uid.toString())
-                    .invoke(GenericScimResource.class);
-            ConnectorObject obj = deserializeFromRemote(remoteObj);
-            handler.handle(obj);
+            var body = scim.retrieveRequest(resource.relativeEndpoint(), uid.toString()).invoke(String.class);
+            var obj = deserializeFromRemote(ScimResourceResponse.decode(body));
+            var converter = context.contextLookup().get(RestConnectorContext.class).lookupConverter();
+            handler.handle(converter == null ? obj : converter.toUserFacing(objectClass.objectClass(), obj));
             BatchAwareResultHandler.batchFinished(handler);
         } catch (Exception e) {
             // Jersey wraps the ScimHttpErrorException thrown by ScimHttpErrorFilter in a
@@ -194,7 +195,8 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
     public static class Builder implements ScimSearchBuilder, FilterAwareSearchProcessorBuilder {
 
         private boolean enabled = true;
-        private boolean emptySupported;
+        private int pageSize = DEFAULT_PAGE_SIZE;
+        private Boolean emptySupported;
         private boolean anyFilterSupported  = true;
         private final Set<FilterSpecification> supportedFilters = new HashSet<>();
         private final RestObjectClassDefinition objectClass;
@@ -261,7 +263,16 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
 
         @Override
         public boolean emptyFilterSupported() {
-            return emptySupported;
+            return emptySupported != null ? emptySupported : anyFilterSupported;
+        }
+
+        @Override
+        public Builder pageSize(int count) {
+            if (count <= 0) {
+                throw new IllegalArgumentException("SCIM pageSize must be positive");
+            }
+            this.pageSize = count;
+            return this;
         }
 
         public Builder emptyFilterSupported(boolean emptySupported) {
@@ -295,7 +306,7 @@ public class ScimSearchHandler implements FilterAwareExecuteQueryProcessor {
 
         @Override
         public FilterAwareExecuteQueryProcessor build() {
-            return new ScimSearchHandler(objectClass, emptySupported, anyFilterSupported, supportedFilters);
+            return new ScimSearchHandler(objectClass, emptyFilterSupported(), anyFilterSupported, Set.copyOf(supportedFilters), pageSize);
         }
     }
 }

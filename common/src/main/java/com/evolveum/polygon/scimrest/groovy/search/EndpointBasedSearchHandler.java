@@ -14,6 +14,9 @@ import com.evolveum.polygon.conndev.api.ContextLookup;
 import com.evolveum.polygon.conndev.spi.FilterAwareExecuteQueryProcessor;
 import com.evolveum.polygon.scimrest.groovy.api.HttpMethod;
 import com.evolveum.polygon.scimrest.impl.rest.RestPagingAwareObjectRetriever;
+import com.evolveum.polygon.scimrest.impl.rest.SearchResponsePlan;
+import org.identityconnectors.framework.common.objects.SearchResult;
+import org.identityconnectors.framework.spi.SearchResultsHandler;
 import com.evolveum.polygon.scimrest.schema.RestObjectClassDefinition;
 import com.evolveum.polygon.scimrest.spi.SearchEndpointHandler;
 import com.evolveum.polygon.scimrest.spi.TotalCountExtractor;
@@ -31,6 +34,7 @@ public class EndpointBasedSearchHandler<BF, OF> implements SearchEndpointHandler
     private final RestObjectClassDefinition objectClass;
     private final ResponseObjectExtractor<BF,OF> objectExtractor;
     private final PagingHandler pagingHandler;
+    private final SearchResponsePlan responsePlan;
     private final String apiEndpoint;
     private final HttpMethod httpMethod;
     private final Set<FilterToRequestMapper> filterMappers;
@@ -43,6 +47,7 @@ public class EndpointBasedSearchHandler<BF, OF> implements SearchEndpointHandler
 
     public EndpointBasedSearchHandler(EndpointBasedSearchBuilder<BF, OF> builder, Set<FilterToRequestMapper> filterMappers) {
         this.objectClass = builder.objectClass;
+        this.responsePlan = builder.responsePlan();
         this.apiEndpoint = builder.path;
         this.objectExtractor = builder.objectExtractor;
         this.pagingHandler = builder.pagingHandler;
@@ -104,10 +109,13 @@ public class EndpointBasedSearchHandler<BF, OF> implements SearchEndpointHandler
 
     @Override
     public void executeQuery(ContextLookup context, Filter filter, ResultsHandler resultsHandler, OperationOptions operationOptions) {
-        // FIXME: naive refactor for now, reimplement to be better
+        if (filterMappers.stream().anyMatch(mapper -> mapper.canHandle(filter) && mapper.emptyResult(filter))) {
+            if (resultsHandler instanceof SearchResultsHandler results) { results.handleResult(new SearchResult(null, 0)); }
+            return;
+        }
         var spec = process(filter);
         if (spec != null) {
-            new RestPagingAwareObjectRetriever(objectClass, spec).fetch(context, filter, resultsHandler, operationOptions);
+            new RestPagingAwareObjectRetriever(objectClass, spec, responsePlan).fetch(context, filter, resultsHandler, operationOptions);
 
         } else {
             throw new ConfigurationException(

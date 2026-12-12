@@ -14,7 +14,10 @@ import com.evolveum.polygon.scimrest.JacksonBodyHandler;
 import com.evolveum.polygon.scimrest.groovy.connector.RestConnectorContext;
 import com.evolveum.polygon.scimrest.schema.RestObjectClassDefinition;
 import groovy.lang.GroovyRuntimeException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
+import java.util.HashSet;
+import org.identityconnectors.framework.common.objects.filter.AttributeFilter;
 import tools.jackson.databind.node.ObjectNode;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
 import com.evolveum.polygon.scimrest.groovy.search.RestSearchOperationHandler;
@@ -34,8 +37,15 @@ public class RestPagingAwareObjectRetriever {
 
     private final RestSearchOperationHandler specification;
     private final RestObjectClassDefinition objectClass;
+    private final SearchResponsePlan responsePlan;
 
     public RestPagingAwareObjectRetriever(RestObjectClassDefinition objectClass, RestSearchOperationHandler<?,?> specification) {
+        this(objectClass, specification, SearchResponsePlan.DEFAULT);
+    }
+
+    public RestPagingAwareObjectRetriever(RestObjectClassDefinition objectClass, RestSearchOperationHandler<?, ?> specification,
+                                          SearchResponsePlan responsePlan) {
+        this.responsePlan = responsePlan;
         this.objectClass = objectClass;
         this.specification = specification;
     }
@@ -46,6 +56,11 @@ public class RestPagingAwareObjectRetriever {
         ResultsHandler effectiveHandler = converter == null
                 ? handler
                 : obj -> handler.handle(converter.toUserFacing(objectClass.objectClass(), obj));
+
+        if (responsePlan.streamCollection()) {
+            fetchCollection(context, query, handler, effectiveHandler, options);
+            return;
+        }
 
         var shouldContinue = true;
         var totalProcessed = 0;
@@ -100,7 +115,7 @@ public class RestPagingAwareObjectRetriever {
 
             var batchProcessed = 0;
             for (var remoteObj : remoteObject) {
-                ConnectorObject obj = deserializeFromRemote(remoteObj, page.endpoint(), currentPage);
+                ConnectorObject obj = deserializeFromRemote(context, remoteObj, page.endpoint(), currentPage);
                 if (obj != null) {
                     shouldContinue = effectiveHandler.handle(obj);
                     if (!shouldContinue) {
@@ -110,11 +125,10 @@ public class RestPagingAwareObjectRetriever {
                 }
             }
 
-            BatchAwareResultHandler.batchFinished(effectiveHandler);
+            BatchAwareResultHandler.batchFinished(handler);
+            if (handler instanceof BatchAwareResultHandler batch && batch.isCancelled()) { break; }
             totalProcessed += batchProcessed;
 
-//            // TODO: Add support for cursor-based continuation https://developer.zendesk.com/api-reference/introduction/pagination/#using-offset-pagination
-//            // TODO: Maybe paging and cursor API could be merged to being two different implentations of cursor
             if (batchProcessed == 0) {
                 break;
             }
@@ -138,7 +152,100 @@ public class RestPagingAwareObjectRetriever {
         }
     }
 
-    private record Page(Iterable<?> objects, Integer totalCount, String endpoint) {
+    /**
+     * Link and cursor continuations depend on the response, not the number of visible rows.
+     * Keep each invocation's continuation state local. The numeric fast path above remains
+     * available when a caller window can be translated directly into remote page numbers.
+     */
+    private void fetchCollection(RestContext context, Filter query, ResultsHandler handler,
+                                 ResultsHandler effectiveHandler, OperationOptions options) {
+        var binding = responsePlan.binding();
+        var cursor = binding == null ? null : binding.cursor();
+        var link = responsePlan.continuation();
+        int maxPages = cursor != null ? cursor.maxPages() : link != null ? link.maxPages() : Integer.MAX_VALUE;
+        var window = new SearchWindow(options, cursor != null);
+        var seen = new HashSet<String>();
+        String token = cursor != null && options != null ? options.getPagedResultsCookie() : null;
+        long offset = 0;
+        int limit = specification.pageLimit();
+        if (specification.responsePageLimit() != null) { limit = Math.min(limit, specification.responsePageLimit()); }
+
+        for (int page = 1; page <= maxPages; page++) {
+            var request = context.newRequest();
+            int size = cursor == null ? limit : window.requestSize(cursor.pageSize());
+            if (link != null) {
+                specification.addUriOnly(request);
+                request.queryParameter(responsePlan.offsetParameter(), offset).queryParameter(responsePlan.sizeParameter(), size);
+            } else if (cursor != null) {
+                specification.addUriOnly(request);
+                request.queryParameter(cursor.sizeParameter(), size);
+                if (token != null) {
+                    seen.add(token);
+                    request.queryParameter(cursor.parameter(), token);
+                }
+            } else if (binding != null || !responsePlan.numericPaging()) {
+                specification.addUriOnly(request);
+            } else {
+                specification.addUriAndPaging(request, page, size);
+            }
+            var result = fetchPage(context, request, page);
+            if (result.response() == null) { SearchWindow.finish(handler, null, false); return; }
+            var rows = new ArrayList<Object>();
+            result.objects().forEach(rows::add);
+            boolean more;
+            if (cursor != null) {
+                var next = ((JsonNode) result.response().body()).at(cursor.nextPointer());
+                if (rows.size() > size || !(next.isMissingNode() || next.isNull() || next.isTextual())) {
+                    throw new ConnectorException("Invalid cursor response");
+                }
+                token = next.isTextual() && !next.asText().isEmpty() ? next.asText() : null;
+                if (token != null && seen.contains(token)) { throw new ConnectorException("Repeated search continuation token"); }
+                more = token != null;
+            } else if (link != null) {
+                var next = ResponseLinks.next(result.response(), link, responsePlan.offsetParameter(), offset);
+                more = next != null;
+                if (more) { offset = next; }
+            } else {
+                more = binding == null && responsePlan.numericPaging() && rows.size() >= size;
+            }
+            rows.removeIf(row -> !responsePlan.accepts(row));
+            if (binding != null && binding.uidQueryParameter() != null) {
+                if (!(query instanceof AttributeFilter attribute) || attribute.getAttribute().getValue().size() != 1) {
+                    throw new ConfigurationException("Expected a single UID for a collection read");
+                }
+                var uid = attribute.getAttribute().getValue().getFirst().toString();
+                if (!uid.equals(request.getQueryParameters().get(binding.uidQueryParameter()))) {
+                    throw new ConfigurationException("UID filter is missing its declared query parameter");
+                }
+                rows.removeIf(item -> !(item instanceof ObjectNode row)
+                        || !row.at(binding.exactUidPointer()).isValueNode() || row.at(binding.exactUidPointer()).isNull()
+                        || !uid.equals(row.at(binding.exactUidPointer()).asText()));
+                if (rows.size() > 1) { throw new ConnectorException("Collection returned duplicate entries for UID"); }
+            }
+            var iterator = rows.iterator();
+            while (iterator.hasNext()) {
+                var row = iterator.next();
+                if (!window.include()) { continue; }
+                var object = deserializeFromRemote(context, row, result.endpoint(), page);
+                if (object == null) { throw new ConnectorException("Empty collection item"); }
+                if (!effectiveHandler.handle(object)) { SearchWindow.finish(handler, null, true); return; }
+                if (window.complete()) { break; }
+            }
+            BatchAwareResultHandler.batchFinished(handler);
+            if (handler instanceof BatchAwareResultHandler batch && batch.isCancelled()) {
+                SearchWindow.finish(handler, null, true);
+                return;
+            }
+            if (!more || window.complete()) {
+                String cookie = cursor != null ? token : more || iterator.hasNext() ? window.cookie() : null;
+                SearchWindow.finish(handler, cookie, false);
+                return;
+            }
+        }
+        throw new ConnectorException("Search continuation limit exceeded. Results are incomplete");
+    }
+
+    private record Page(Iterable<?> objects, Integer totalCount, String endpoint, HttpResponse<?> response) {
     }
 
     private Page fetchPage(RestContext context, HttpRequestSpecification requestBuilder, int page) {
@@ -146,15 +253,16 @@ public class RestPagingAwareObjectRetriever {
             var bodyHandler = bodyHandlerFrom(specification,
                     "endpoint " + endpointOf(requestBuilder) + ", page " + page);
             var response = context.executeRequest(requestBuilder, bodyHandler);
-            if (response.statusCode() == 404 && specification.notFoundIsNoResult()) {
+            if (response.statusCode() == 404 && (specification.notFoundIsNoResult() || responsePlan.empty404(response))) {
                 // The endpoint declares a 404 as "no result" (e.g. a by-id lookup of a
                 // nonexistent object): the search is simply empty, not an error.
-                return new Page(List.of(), 0, endpointOf(requestBuilder));
+                return new Page(List.of(), 0, endpointOf(requestBuilder), null);
             }
-            checkResponseStatus(response);
-            var objects = specification.extractRemoteObject(response);
+            // Mapped endpoints classify failures using both the application code and HTTP status.
+            if (responsePlan.responseMapping() == null) { checkResponseStatus(response); }
+            var objects = responsePlan.extract(response, specification);
             var totalCount = specification.extractTotalResultCount(response);
-            return new Page(objects, totalCount, endpointOf(requestBuilder));
+            return new Page(objects, totalCount, endpointOf(requestBuilder), response);
         } catch (ConnectorException e) {
             // ICF type (parse error, config error, auth error, ...) was already set at the
             // boundary — never re-wrap or relabel it.
@@ -207,11 +315,18 @@ public class RestPagingAwareObjectRetriever {
         throw new ConfigurationException("Unsupported search response type: " + spec.responseType());
     }
 
-    private ConnectorObject deserializeFromRemote(Object obj, String endpoint, int page) {
+    private ConnectorObject deserializeFromRemote(RestContext context, Object obj, String endpoint, int page) {
+        if (responsePlan.binding() != null && responsePlan.binding().identifierList()) {
+            if (!(obj instanceof JsonNode node) || !node.isTextual() || node.asText().isBlank()) {
+                throw new ConnectorException("Expected a nonempty string identifier");
+            }
+            return objectClass.newObjectBuilder().setUid(node.asText()).setName(node.asText()).build();
+        }
         if (obj instanceof ObjectNode remoteObj) {
             if (remoteObj.isEmpty()) {
                 return null;
             }
+            remoteObj = responsePlan.refresh(context, objectClass, remoteObj);
             var builder = objectClass.newObjectBuilder();
             for (var attributeDef : objectClass.attributes()) {
                 var valueMapping = attributeDef.mapping(JsonAttributeMapping.class);

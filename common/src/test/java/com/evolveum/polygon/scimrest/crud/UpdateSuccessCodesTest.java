@@ -70,14 +70,14 @@ public class UpdateSuccessCodesTest extends AbstractCrudConnectorTest {
     }
 
     @Test
-    public void putReturning204IsSuccessAndReturnsRequestedDeltas() {
+    public void putReturning204IsSuccessWithoutSideEffects() {
         stubReadById();
         wireMockServer.stubFor(put(urlEqualTo(ACCOUNT_BY_ID_PATH))
                 .willReturn(noContent()));
 
         var applied = updateName();
 
-        assertEquals(applied, Set.of(AttributeDeltaBuilder.build(Name.NAME, List.of("new-name"))));
+        assertTrue(applied.isEmpty());
         assertEquals(wireMockServer.findAll(putRequestedFor(urlEqualTo(ACCOUNT_BY_ID_PATH))
                 .withRequestBody(matchingJsonPath("$.name", equalTo("new-name")))).size(), 1);
     }
@@ -90,7 +90,7 @@ public class UpdateSuccessCodesTest extends AbstractCrudConnectorTest {
 
         var applied = updateName();
 
-        assertEquals(applied, Set.of(AttributeDeltaBuilder.build(Name.NAME, List.of("new-name"))));
+        assertTrue(applied.isEmpty());
     }
 
     @Test

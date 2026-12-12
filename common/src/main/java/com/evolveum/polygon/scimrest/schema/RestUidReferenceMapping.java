@@ -20,11 +20,13 @@ import java.util.function.Supplier;
 /** Interprets REST resource links using the connector's configured instance. */
 public final class RestUidReferenceMapping extends JsonUidReferenceMapping {
     private final URI linkPrefix;
+    private final boolean resolveAgainstBase;
     private final ContextLookup context;
 
     private RestUidReferenceMapping(ObjectClass target, Options options) {
         super(target, options);
         linkPrefix = options.prefix;
+        resolveAgainstBase = options.resolveAgainstBase;
         context = options.context;
     }
 
@@ -89,7 +91,7 @@ public final class RestUidReferenceMapping extends JsonUidReferenceMapping {
         if (!isResourceLink(href)) {
             throw new IllegalArgumentException("Expected a resource link matching " + linkPrefix + "{uid}");
         }
-        if (href.isAbsolute() || prefix.isAbsolute()) {
+        if (resolveAgainstBase || href.isAbsolute() || prefix.isAbsolute()) {
             URI directory = instanceDirectory();
             href = onInstance(directory, href);
             prefix = onInstance(directory, prefix);
@@ -119,15 +121,15 @@ public final class RestUidReferenceMapping extends JsonUidReferenceMapping {
     @Override
     protected String encodeUid(String uid) {
         rejectDotSegment(uid);
-        if (linkPrefix.isAbsolute()) {
-            onInstance(instanceDirectory(), linkPrefix);
-        }
-        return linkPrefix + URLEncoder.encode(uid, StandardCharsets.UTF_8).replace("+", "%20");
+        URI prefix = resolveAgainstBase || linkPrefix.isAbsolute()
+                ? onInstance(instanceDirectory(), linkPrefix) : linkPrefix;
+        return prefix + URLEncoder.encode(uid, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     public static final class Options extends JsonUidReferenceMapping.Options {
         private final ContextLookup context;
         private URI prefix;
+        private boolean resolveAgainstBase;
 
         Options(ContextLookup context) {
             this.context = context;
@@ -141,8 +143,19 @@ public final class RestUidReferenceMapping extends JsonUidReferenceMapping {
             prefix = linkPrefix(value);
         }
 
+        /** Write absolute links under the configured API directory for a relative link template. */
+        @Yaml.Key
+        public void resolveAgainstBase(boolean value) {
+            resolveAgainstBase = value;
+        }
+
         @Override
         public JsonUidReferenceMapping build(ObjectClass target) {
+            if (resolveAgainstBase && (prefix == null || prefix.isAbsolute()
+                    || prefix.getRawPath().startsWith("/") || !prefix.equals(prefix.normalize())
+                    || prefix.getRawPath().startsWith("../"))) {
+                throw new IllegalArgumentException("resolveAgainstBase requires a relative UID template within the API directory");
+            }
             if (prefix == null) {
                 return super.build(target);
             }

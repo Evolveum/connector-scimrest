@@ -10,6 +10,7 @@ import com.evolveum.polygon.scimrest.api.AuthorizationCustomizer;
 import com.evolveum.polygon.scimrest.api.HttpRequestSpecification;
 import com.evolveum.polygon.conndev.config.ConfigurationMixin;
 import com.evolveum.polygon.scimrest.impl.rest.HttpExceptionMapper;
+import com.evolveum.polygon.scimrest.impl.rest.ConnectionTestEndpoint;
 import com.evolveum.polygon.scimrest.impl.rest.JdkHttpRequestConverter;
 import com.evolveum.polygon.scimrest.impl.rest.RestContext;
 import org.identityconnectors.common.logging.Log;
@@ -109,7 +110,7 @@ public class AuthPreferenceManager<C extends ConfigurationMixin> implements Auth
         Throwable lastError = null;
         for (var type : preferenceOrder) {
             var probeSpec = new HttpRequestSpecification(baseUrl);
-            probeSpec.subpath(subpath);
+            ConnectionTestEndpoint.apply(probeSpec, subpath);
             if (!typeApplier.apply(type, configuration, probeSpec)) {
                 LOG.ok("Auth preference: ''{0}'' not applicable for this configuration, skipping", type.getSimpleName());
                 continue;

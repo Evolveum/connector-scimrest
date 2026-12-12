@@ -8,11 +8,14 @@ package com.evolveum.polygon.scimrest.groovy.api.scim;
 
 import com.evolveum.polygon.conndev.concepts.GroovyClosures;
 import com.evolveum.polygon.conndev.annotations.Script;
+import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.SupportedAttributesHandler;
 import groovy.lang.Closure;
 import groovy.lang.DelegatesTo;
 
 public interface ScimUpdateBuilder extends ScimOperationBuilder<ScimOperationBuilder.Limitations, ScimUpdateBuilder> {
 
+    @Yaml.Sub
     Put put();
 
     default Put put(@DelegatesTo(value = Put.class, strategy = Closure.DELEGATE_ONLY)
@@ -21,6 +24,7 @@ public interface ScimUpdateBuilder extends ScimOperationBuilder<ScimOperationBui
         return GroovyClosures.callAndReturnDelegate(value, put());
     }
 
+    @Yaml.Sub
     Patch patch();
 
     default Patch patch(@DelegatesTo(value = Patch.class, strategy = Closure.DELEGATE_ONLY)
@@ -30,6 +34,10 @@ public interface ScimUpdateBuilder extends ScimOperationBuilder<ScimOperationBui
     }
 
     interface Put extends AttributeSpecific<AttributeValueFilter, Put> {
+
+        @Yaml.Custom(SupportedAttributesHandler.class)
+        default void supportedAttributes() {
+        }
 
         @Override
         default AttributeValueFilter supportedAttribute(String attributeName,
@@ -42,6 +50,10 @@ public interface ScimUpdateBuilder extends ScimOperationBuilder<ScimOperationBui
     }
 
     interface Patch extends AttributeSpecific<AttributeValueFilter, Patch> {
+
+        @Yaml.Custom(SupportedAttributesHandler.class)
+        default void supportedAttributes() {
+        }
 
         @Override
         default AttributeValueFilter supportedAttribute(String attributeName,

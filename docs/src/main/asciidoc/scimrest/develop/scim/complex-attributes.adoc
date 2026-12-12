@@ -8,7 +8,7 @@ SCIM complex attributes (for example `name`, `emails`, `addresses`, `phoneNumber
 Nested complex sub-attributes are flattened one level.
 
 * *Reading* is supported out of the box: the embedded value is deserialized from the SCIM JSON through the sub-attribute mappings (a SCIM object without `subAttributes` is handled safely).
-* *Writing* complex attribute values is not supported yet — complex attributes are read-only from the ConnId side (`Write not supported yet`).
+* Embedded object values are read-only. You can write individual fields through flat SCIM path mappings.
 
 To map a flat ConnId attribute into a complex SCIM structure, use a SCIM path (below):
 
@@ -26,6 +26,27 @@ attribute("primaryEmail") {
     }
 }
 ----
+
+=== Map a collection of complex values
+
+When discovery identifies `emails` as a multi-valued complex attribute, a multi-valued mapping to `emails.value` exposes the email addresses as strings.
+
+[source,yaml]
+----
+objectClasses:
+  User:
+    attributes:
+      emails:
+        connId: {name: addresses, type: String}
+        scim: {path: emails.value, type: string}
+        multiValued: true
+----
+
+A create request with one address sends `"emails": [{"value":"me@example.org"}]`.
+A PATCH addition uses the same array shape.
+Removing an address targets the entry with a selector such as `emails[value eq "me@example.org"]`.
+Replacing the attribute rewrites the entire collection with only the mapped field.
+Use additions and removals to retain other entries and their metadata.
 
 == Binary attributes
 

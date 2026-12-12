@@ -20,6 +20,7 @@ import java.util.Set;
 
 public interface RestUpdateOperationBuilder extends RestObjectOperationBuilder<RestUpdateOperationBuilder.Endpoint>, UpdateOperationBuilder {
 
+    @Yaml.Sub
     ScimUpdateBuilder scim();
 
     default ScimUpdateBuilder scim(@DelegatesTo(value = ScimUpdateBuilder.class, strategy = Closure.DELEGATE_ONLY)
@@ -56,6 +57,9 @@ public interface RestUpdateOperationBuilder extends RestObjectOperationBuilder<R
 
     interface Endpoint extends UpdateOperationBuilder.AttributeSpecific<UpdateOperationBuilder.AttributeValueFilter, Endpoint>,
             EndpointBuilder.SingleObject<UpdateOperationBuilder.UpdateRequest, Set<AttributeDelta>> {
+        @Yaml.Key
+        void updateMode(String value);
+
 
         /**
          * Marker for the YAML front-end: the {@code supportedAttributes:} block is bound by

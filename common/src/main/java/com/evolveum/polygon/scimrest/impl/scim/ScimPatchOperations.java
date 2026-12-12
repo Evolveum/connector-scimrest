@@ -91,9 +91,13 @@ public final class ScimPatchOperations {
                                             Map<String, PatchAttrConfig> config) {
         var requests = new ArrayList<List<PatchOp>>();
         var cfg = config != null ? config : Map.<String, PatchAttrConfig>of();
+        boolean projected = false;
+        boolean limited = false;
         for (var delta : deltas) {
             var mapping = resolveMapping(objectClass, delta.getName());
             var attrConfig = cfg.getOrDefault(delta.getName(), PatchAttrConfig.defaults());
+            projected |= mapping.isArrayProjection();
+            limited |= attrConfig.maxPerRequest() != PatchAttrConfig.UNLIMITED;
             for (var op : computeOps(delta, mapping, attrConfig)) {
                 var n = Math.max(1, attrConfig.maxPerRequest());
                 if (op.op() == PatchOpType.REPLACE && valueCount(op.value()) > n) {
@@ -109,6 +113,11 @@ public final class ScimPatchOperations {
                     requests.add(List.of(op));
                 }
             }
+        }
+        // Entry removals and additions of a projected collection form a single atomic
+        // change. Preserve explicit per-request limits and existing non-projected plans.
+        if (projected && !limited && requests.size() > 1) {
+            return List.of(requests.stream().flatMap(List::stream).toList());
         }
         return requests;
     }
@@ -142,7 +151,25 @@ public final class ScimPatchOperations {
                                              PatchAttrConfig attrConfig) {
         var path = mapping.scimPath();
         var ops = new ArrayList<PatchOp>();
-        if (attrConfig.isPinned()) {
+        if (mapping.isArrayProjection()) {
+            var collection = mapping.projectedPath();
+            var replace = attrConfig.isPinned() ? attrConfig.pinnedValues() : delta.getValuesToReplace();
+            if (replace != null) {
+                ops.add(new PatchOp(PatchOpType.REPLACE, collection, mapping.projectedEntries(replace)));
+            } else {
+                if (delta.getValuesToRemove() != null) {
+                    var field = mapping.projectedField();
+                    for (var entry : mapping.projectedEntries(delta.getValuesToRemove())) {
+                        // A JSON literal preserves both escaping and the wire type in the selector.
+                        var selector = collection + "[" + field + " eq " + entry.get(field) + "]";
+                        ops.add(new PatchOp(PatchOpType.REMOVE, selector, null));
+                    }
+                }
+                if (delta.getValuesToAdd() != null && !delta.getValuesToAdd().isEmpty()) {
+                    ops.add(new PatchOp(PatchOpType.ADD, collection, mapping.projectedEntries(delta.getValuesToAdd())));
+                }
+            }
+        } else if (attrConfig.isPinned()) {
             ops.add(new PatchOp(PatchOpType.REPLACE, path, toValueNode(mapping.wireValues(attrConfig.pinnedValues()))));
         } else if (delta.getValuesToReplace() != null) {
             var replaceValues = delta.getValuesToReplace();

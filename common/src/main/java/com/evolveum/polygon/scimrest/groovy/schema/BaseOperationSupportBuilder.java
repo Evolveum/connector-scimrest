@@ -6,6 +6,11 @@
  */
 package com.evolveum.polygon.scimrest.groovy.schema;
 
+import com.evolveum.polygon.scimrest.yaml.binding.YamlData;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.CollectionReplacement;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.ScopedResource;
+
+import java.util.Map;
 import com.evolveum.polygon.scimrest.groovy.operation.RestSearchOperationBuilderImpl;
 import com.evolveum.polygon.scimrest.groovy.operation.RestDeleteOperationBuilderImpl;
 import com.evolveum.polygon.scimrest.groovy.operation.RestUpdateOperationBuilderImpl;
@@ -41,6 +46,24 @@ public class BaseOperationSupportBuilder
         createOpBuilder = new RestCreateOperationBuilderImpl(this);
         updateOpBuilder = new RestUpdateOperationBuilderImpl(this);
         deleteOpBuilder = new RestDeleteOperationBuilderImpl(this);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void scopedResource(Map<String, Object> declaration) {
+        var operation = new ScopedResource((RestConnectorContext) context, getObjectClass(), declaration);
+        search(operation::search);
+        createOpBuilder.operation(operation::create);
+        updateOpBuilder.operation(operation::update);
+        deleteOpBuilder.operation(operation::delete);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void collectionReplacement(Map<String, Object> declaration) {
+        var operation = new CollectionReplacement((RestConnectorContext) context, getObjectClass(), declaration);
+        createOpBuilder.initialCollection(operation);
+        updateOpBuilder.operation(operation::update);
     }
 
     @Override

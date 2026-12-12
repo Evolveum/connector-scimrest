@@ -6,6 +6,12 @@
  */
 package com.evolveum.polygon.scimrest.groovy.operation;
 
+import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.scimrest.yaml.binding.YamlData;
+import com.evolveum.polygon.conndev.spi.ObjectCreateOperation;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.CollectionReplacement;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.JsonWrites;
+import com.evolveum.polygon.scimrest.impl.rest.mapping.MappedRest;
 import com.evolveum.polygon.scimrest.groovy.endpoint.DeclarativeResponseBuilder;
 import com.evolveum.polygon.scimrest.groovy.endpoint.DeclarativeRequestBuilder;
 import com.evolveum.polygon.scimrest.groovy.endpoint.AbstractSingleObjectEndpointBuilder;
@@ -32,7 +38,10 @@ import com.evolveum.polygon.scimrest.impl.rest.ErrorDetail;
 import com.evolveum.polygon.scimrest.impl.rest.HttpExceptionMapper;
 import com.evolveum.polygon.scimrest.impl.rest.HttpStatusMapper;
 import groovy.lang.Closure;
+import org.identityconnectors.framework.common.exceptions.AlreadyExistsException;
+import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
 import org.identityconnectors.framework.common.exceptions.ConnectorException;
+import org.identityconnectors.framework.common.objects.AttributeUtil;
 import org.identityconnectors.framework.common.objects.Attribute;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
 import org.identityconnectors.framework.common.objects.OperationOptions;
@@ -53,6 +62,45 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
 
     public RestCreateOperationBuilderImpl(BaseOperationSupportBuilder parent) {
         super(parent);
+    }
+
+    private ObjectCreateOperation mappedOperation;
+    private CollectionReplacement replacement;
+
+    public void initialCollection(CollectionReplacement replacement) {
+        this.replacement = replacement;
+    }
+
+    public void operation(ObjectCreateOperation value) {
+        if (mappedOperation != null) throw new IllegalArgumentException("Only one mapped create operation may be defined");
+        mappedOperation = value;
+    }
+
+    @Override
+    public ObjectCreateOperation build() {
+        if (mappedOperation != null && (!endpoints.isEmpty() || scim != null)) {
+            throw new IllegalArgumentException("Mapped create cannot be combined with another handler");
+        }
+        var operation = mappedOperation == null ? super.build() : mappedOperation;
+        return replacement == null ? operation : replacement.guardCreate(operation);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void mapped(Map<String, Object> declaration) {
+        operation(new MappedRest((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::create);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void jsonMapping(Map<String, Object> declaration) {
+        operation(new JsonWrites((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::project);
+    }
+
+    @Yaml.Key
+    @Yaml.ValueParser(YamlData.class)
+    public void relationshipWrite(Map<String, Object> declaration) {
+        operation(new JsonWrites((RestConnectorContext) parent.context, parent.getObjectClass(), declaration)::create);
     }
 
     @Override
@@ -94,6 +142,17 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
         private RequestBuilderImpl request = new RequestBuilderImpl();
         private ResponseBuilderImpl response = new ResponseBuilderImpl();
         private AttributeSupport.SupportBuilder<Endpoint> supportedAttributes = new AttributeSupport.SupportBuilder<Endpoint>(this);
+        private String nameMode;
+
+        @Override
+        public void namePathCreate(String value) {
+            if (!("exact".equals(value) || "lowercase".equals(value))
+                    || !(path.contains("{id}") || path.contains("{name}"))) {
+                throw new IllegalArgumentException("Named create requires exact or lowercase and an identity placeholder");
+            }
+            nameMode = value;
+        }
+
         EndpointImpl(String path) {
             super(path);
         }
@@ -111,6 +170,9 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
         }
 
         CreateOperationHandler build() {
+            if (nameMode != null && (httpMethod != HttpMethod.POST || !GroovyContentTypeMixin.APPLICATION_JSON.equals(request.contentType))) {
+                throw new IllegalArgumentException("Named create requires JSON POST");
+            }
             var supportedAttrs = new HashMap<String, AttributeSupport>();
 
             for (var supported : supportedAttributes.entries()) {
@@ -127,7 +189,7 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
             }
 
             return new EndpointHandler((RestConnectorContext) parent.context,
-                    path,
+                    path, nameMode,
                     request.contentType,
                     httpMethod,
                     request.bodyTransformer,
@@ -169,7 +231,7 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
                 key, "when defining supported attributes for create endpoint '" + endpointPath + "'");
     }
 
-    record EndpointHandler(RestConnectorContext context, String path, String contentType,
+    record EndpointHandler(RestConnectorContext context, String path, String nameMode, String contentType,
                            HttpMethod method,
                            Function<? super Set<Attribute>, byte[]> requestBody,
                            RestObjectClassDefinition objectClass,
@@ -184,7 +246,21 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
             var converter = context.lookupConverter();
             var effective = converter != null ? converter.toNative(objectClass.objectClass(), createAttributes) : createAttributes;
             var request = context.rest().newRequest();
-            request.apiEndpoint(path);
+            String supplied = null;
+            String resolved = path;
+            if (nameMode != null) {
+                var name = AttributeUtil.getNameFromAttributes(createAttributes);
+                supplied = name == null ? null : name.getNameValue();
+                if (supplied == null || supplied.isBlank() || supplied.equals(".") || supplied.equals("..")
+                        || supplied.indexOf('/') >= 0 || supplied.indexOf('\\') >= 0
+                        || supplied.codePoints().anyMatch(Character::isISOControl)
+                        || nameMode.equals("lowercase") && !supplied.equals(supplied.toLowerCase(Locale.ROOT))) {
+                    throw new InvalidAttributeValueException("Supply a canonical single-segment name");
+                }
+                var segment = java.net.URLEncoder.encode(supplied, StandardCharsets.UTF_8).replace("+", "%20");
+                resolved = path.replace("{id}", segment).replace("{name}", segment);
+            }
+            request.apiEndpoint(resolved);
             request.httpMethod(method);
             queryParameters.forEach(request::queryParameter);
             headers.forEach(request::header);
@@ -193,11 +269,31 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
                 request.body(requestBody.apply(effective));
             }
             try {
+                if (nameMode != null) {
+                    // A conflict preflight is advisory. The server still enforces uniqueness at POST.
+                    var read = context.rest().newRequest().apiEndpoint(resolved);
+                    queryParameters.forEach(read::queryParameter);
+                    headers.forEach(read::header);
+                    int existing = context.rest().executeRequest(read, HttpResponse.BodyHandlers.discarding()).statusCode();
+                    if (existing == 200) {
+                        throw new AlreadyExistsException("An object with that name already exists");
+                    }
+                    if (existing != 404) {
+                        throw HttpStatusMapper.map(existing, HttpStatusMapper.OperationKind.GET, path, supplied, null);
+                    }
+                }
                 var response = context.rest().executeRequest(request, new JacksonBodyHandler<>(ObjectNode.class, "endpoint " + path));
                 int status = response.statusCode();
                 if (status < 200 || status >= 300) {
                     throw HttpStatusMapper.map(status, HttpStatusMapper.OperationKind.CREATE,
                             String.valueOf(response.request().uri()), null, ErrorDetail.extract(response.body()));
+                }
+                if (nameMode != null) {
+                    if (status != 204) {
+                        throw new ConnectorException("Named create expected HTTP 204, received " + status);
+                    }
+                    var result = objectClass.newObjectBuilder().setUid(supplied).setName(supplied).build();
+                    return new Result(objectClass.objectClass(), result.getUid(), result);
                 }
                 var body = responseObject.apply(response.body());
                 if (body != null) {

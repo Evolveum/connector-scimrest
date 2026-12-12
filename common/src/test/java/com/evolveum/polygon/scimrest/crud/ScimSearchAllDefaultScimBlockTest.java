@@ -32,13 +32,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.testng.Assert.assertEquals;
 
 /**
- * A bare {@code search { scim { } } } block - no {@code emptyFilterSupported}, no
- * {@code limitations} - still has to serve a filterless ("search all") {@code executeQuery}: its
- * {@code ScimSearchHandler} never registers as the dispatcher's dedicated empty-filter slot
- * ({@code emptyFilterSupported()} defaults to {@code false}), so a {@code null} filter only
- * reaches it via {@link com.evolveum.polygon.conndev.spi.FilterBasedSearchDispatcher}'s
- * {@code anyFilterHandler} fallback ({@code anyFilterSupported()} defaults to {@code true}).
- * This pins down the exact request that fallback path produces, since nothing else did.
+ * A bare SCIM search block accepts filterless searches using the default page size.
+ * An explicit limitation can disable this behavior.
  */
 public class ScimSearchAllDefaultScimBlockTest extends AbstractScimTest {
 
@@ -151,7 +146,7 @@ public class ScimSearchAllDefaultScimBlockTest extends AbstractScimTest {
     }
 
     @Test
-    public void nullFilterFallsThroughToAnyFilterHandlerAndSendsPlainPagedListRequest() {
+    public void nullFilterSendsPlainPagedListRequest() {
         var connector = new ScriptConnector(OPERATION_SCRIPT);
         connector.init(new TestConfiguration(wireMockServer.port()));
 

@@ -8,6 +8,7 @@ package com.evolveum.polygon.scimrest.impl.scim;
 
 import com.evolveum.polygon.conndev.build.api.UpdateOperationBuilder.UpdateRequest;
 import com.evolveum.polygon.scimrest.schema.RestObjectClassDefinition;
+import com.evolveum.polygon.conndev.spi.PartialOperationException;
 import jakarta.ws.rs.client.Entity;
 import jakarta.ws.rs.core.MediaType;
 import org.identityconnectors.framework.common.objects.AttributeDelta;
@@ -44,8 +45,19 @@ public class ScimPatchUpdateHandler extends AbstractScimUpdateHandler {
     @Override
     protected void doUpdate(UpdateRequest request, Set<AttributeDelta> deltas,
                             RestObjectClassDefinition objectClassDef, URI resourceUri) {
-        for (var ops : ScimPatchOperations.build(deltas, objectClassDef, patchConfig)) {
-            sendPatch(resourceUri, ScimPatchOperations.toPatchBody(ops));
+        var requests = ScimPatchOperations.build(deltas, objectClassDef, patchConfig);
+        int completed = 0;
+        for (var ops : requests) {
+            try {
+                sendPatch(resourceUri, ScimPatchOperations.toPatchBody(ops));
+                completed++;
+            } catch (RuntimeException e) {
+                if (completed > 0) {
+                    throw new PartialOperationException("Applied " + completed + " of " + requests.size()
+                            + " SCIM PATCH requests before failure", e);
+                }
+                throw e;
+            }
         }
     }
 
