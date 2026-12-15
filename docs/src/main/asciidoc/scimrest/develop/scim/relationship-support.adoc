@@ -13,6 +13,19 @@ The framework automatically maps the standardized SCIM membership attributes to 
 
 No script is required for these relationships.
 
+For this built-in relationship the framework treats `Group.members` as the *storage owner* — the side
+that actually stores the relation data (RFC 7644 §3.5.2). A compliant SCIM server declares `User.groups`
+as `readOnly`, so writes applied to `groups` are transformed into changes of the referenced groups:
+
+* an added membership becomes `PATCH /Groups/{id}` with
+  `{"op":"add","path":"members","value":[{"value":"<user-id>"}]}`;
+* a removed membership becomes `{"op":"remove","path":"members[value eq \"<user-id>\"]"}`.
+
+The user resource itself is never written for membership changes (bug #12963). The same applies at
+user creation: `groups` never appears in the `POST /Users` body — the memberships are assigned right
+after the user is created. Updates and creates applied to `Group.members` (the storing side) go to the
+group resource directly, unchanged. See <<owner-routed-writes>> for the full semantics.
+
 == Custom relationships
 
 For non-standard relationships (for example a SCIM resource that references another resource through a custom attribute), define a relationship with the `relationship` builder:
@@ -69,8 +82,65 @@ This is the pattern used by the SCIM.dev sample connector (`connector/sample-sci
 * `subject(objectClass) { ... }` - The primary side of the relationship
 * `object(objectClass) { ... }` - The other side
 * `attribute(name) { ... }` - The reference attribute on that side (all regular attribute settings apply, e.g. `multiValued true`)
-* `owner()` / `owner(true)` - Marks the side that actually stores the relation
+* `owner()` / `owner(true)` - Marks the side that actually stores the relation. Declare it on the
+  participant (after the `attribute(...)` block), not inside the attribute closure. The *other*
+  side's reference attribute then records this storage, and writes applied to it are transformed
+  into owner-side updates of each referenced object (see <<owner-routed-writes>>). At most one
+  participant may be the owner; when neither is marked, writes keep going to the updated resource
+  itself (legacy behavior).
 * `resolver { ... }` - How the reference values are resolved at runtime; the attribute is automatically marked *emulated* (its values come from the resolver, not from the object's own data)
+
+[[owner-routed-writes]]
+== Owner-routed writes (updates and creates)
+
+When the relationship data is stored on one side — declared with `owner(...)`, or by default for the
+built-in User↔Group membership — the connector framework transforms writes applied to the reference
+attribute on the *other* side:
+
+* **Updates** — `add`/`remove` delta values (the referenced objects) become owner-side
+  `add`/`remove` of a reference to the updated object, dispatched as a regular update of each
+  referenced object (one request per target). A `replace` delta is translated best-effort: the
+  current values are read back from the source object and diffed against the replacement set —
+  removals for dropped references, additions for new ones.
+* **Creates** — routed attributes are removed from the create body; once the object is created and
+  its UID known, the memberships are assigned through owner-side updates. A membership failure
+  after a successful create is reported as an error stating that the object was created.
+* When the routed attribute was the only part of an update, the source resource is not called at
+  all; the routed changes are still reported as applied on the source object.
+
+The SCIM PATCH rendering for reference-typed multi-valued attributes follows RFC 7644 §3.5.2:
+additions carry the values as an array (`{"op":"add","path":"members","value":[{"value":"<uid>"}]}`),
+removals use the filter-path form (`{"op":"remove","path":"members[value eq \"<uid>\"]"}`).
+
+Routing example — membership stored on the Office side:
+
+[source,groovy]
+----
+relationship("OfficeEmployment") {
+    subject("User") {
+        attribute("office") {
+            multiValued true
+        }
+    }
+    object("Office") {
+        attribute("employees")
+        owner(true)
+    }
+}
+----
+
+Changes of `User.office` are then written to `Office.employees` on each referenced office, instead
+of to the user resource.
+
+Limitations:
+
+* The fan-out to multiple targets is not atomic — if one target update fails after others
+  succeeded, the operation fails; a retry re-applies the whole delta set (the target system's own
+  add/remove semantics decide the outcome of replayed changes).
+* `owner(...)` routes only *both-sided* relationships; a single participant block declares no
+  counterpart to route from (the built-in User↔Group membership needs no declaration at all).
+* Reference values must be `ConnectorObjectReference`s carrying a UID; a `replace` translation
+  needs the source object to be readable.
 
 === Resolver
 

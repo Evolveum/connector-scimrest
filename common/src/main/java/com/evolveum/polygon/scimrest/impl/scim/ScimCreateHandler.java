@@ -85,11 +85,34 @@ public class ScimCreateHandler implements CreateOperationHandler {
 
         var supported = new ArrayList<Attribute>();
         for (var attr : request) {
-            if (findScimDefinition(resource, attr.getName()) != null) {
-                supported.add(attr);
+            if (findScimDefinition(resource, attr.getName()) == null) {
+                continue;
             }
+            if (isRelationshipRouted(attr.getName())) {
+                // The relationship data is stored on the owner side (e.g. Group.members for
+                // User.groups) and the connector framework routes such attributes before
+                // dispatch — skip them here so that a direct invocation can never emit them
+                // into the create body.
+                continue;
+            }
+            supported.add(attr);
         }
         return new Capability<>(this, supported);
+    }
+
+    /**
+     * Whether the ConnId attribute stores its relationship data on the owner side of a
+     * relationship (and is therefore routed by the connector framework to the referenced
+     * objects instead of being written to this resource).
+     */
+    private boolean isRelationshipRouted(String connIdAttributeName) {
+        var connectorContext = context.contextLookup().get(RestConnectorContext.class);
+        var objectClassDef = connectorContext.schema().objectClass(objectClass.getObjectClassValue());
+        if (objectClassDef == null) {
+            return false;
+        }
+        var definition = objectClassDef.attributeFromConnIdName(connIdAttributeName);
+        return definition != null && definition.relationshipStorage() != null;
     }
 
     /**
@@ -126,7 +149,9 @@ public class ScimCreateHandler implements CreateOperationHandler {
 
         for (var attribute : attributes) {
             var definition = objectClass.attributeFromConnIdName(attribute.getName());
-            if (definition != null) {
+            // Relationship attributes stored on the owner side (see isRelationshipRouted) are
+            // routed by the connector framework — never serialize them into this resource's body.
+            if (definition != null && definition.relationshipStorage() == null) {
                 var jsonMapping = definition.scim();
                 if (jsonMapping != null) {
                     jsonMapping.toJsonNode(attribute, scimResource.getObjectNode());

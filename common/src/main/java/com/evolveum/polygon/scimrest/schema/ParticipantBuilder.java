@@ -29,7 +29,14 @@ public class ParticipantBuilder implements RestRelationshipBuilder.Participant {
     private final SourceLocation location;
 
     private AttributeBuilder attribute;
-    /** Unused by scimrest today (no .schema.groovy script calls owner(...)); tracked only to satisfy the interface. */
+    /**
+     * Whether this participant is the owner of the relationship — the side that actually
+     * stores the relationship data. {@link RelationshipBuilderImpl#afterExecution()} wires
+     * the marker into the other side's reference attribute storage descriptor, so writes
+     * applied to a non-owner side are transformed into owner-side updates of each referenced
+     * object (see the conndev relationship strategy handlers {@code RelationshipUpdateOperationHandler}
+     * / {@code RelationshipAttributeCreateHandler}).
+     */
     private boolean owner = false;
 
     public ParticipantBuilder(RelationshipBuilderImpl relationshipBuilder, RestObjectClassDefinitionBuilder targetClass,

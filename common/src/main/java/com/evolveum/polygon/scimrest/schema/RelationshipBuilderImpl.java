@@ -55,7 +55,14 @@ public class RelationshipBuilderImpl implements RestRelationshipBuilder, GroovyC
      * participant declares no reference attribute (instead of surfacing a
      * {@code NullPointerException}).</p>
      *
-     * @throws ConfigurationException if either participant declares no reference attribute
+     * <p>Wires the relationship storage when a participant is marked as the owner via
+     * {@code owner(...)}: the <em>other</em> side's reference attribute records the owner
+     * side, so writes applied to it are transformed into owner-side updates of each
+     * referenced object. At most one participant may be the owner; when neither is, the
+     * relationship keeps its legacy behavior (writes go to the updated resource itself).</p>
+     *
+     * @throws ConfigurationException if either participant declares no reference attribute,
+     *                                 or if both participants are marked as the owner
      */
     @Override
     public void afterExecution() {
@@ -70,6 +77,35 @@ public class RelationshipBuilderImpl implements RestRelationshipBuilder, GroovyC
             objectAttribute.objectClass(subject.objectClass().getObjectClassValue());
             objectAttribute.role(AttributeInfo.RoleInReference.OBJECT);
 
+            wireRelationshipStorage(subject, subjectAttribute, object, objectAttribute);
+        }
+    }
+
+    /**
+     * Wires the relationship storage from the participants' {@code owner(...)} markers: the
+     * non-owner side's reference attribute records where the relationship data is actually
+     * stored, so that the connector framework transforms writes applied to it into
+     * owner-side updates of each referenced object (see the conndev relationship strategy
+     * handlers {@code RelationshipUpdateOperationHandler} / {@code RelationshipAttributeCreateHandler}).
+     */
+    private void wireRelationshipStorage(ParticipantBuilder subjectParticipant,
+            ParticipantBuilder.AttributeBuilder subjectAttribute,
+            ParticipantBuilder objectParticipant, ParticipantBuilder.AttributeBuilder objectAttribute) {
+        boolean subjectOwner = subjectParticipant.owner();
+        boolean objectOwner = objectParticipant.owner();
+        if (subjectOwner && objectOwner) {
+            throw new ConfigurationException("Relationship '" + name + "': both participants are marked as the "
+                    + "owner of the relationship; exactly one side may store the relationship data "
+                    + "(keep owner() on one participant only)");
+        }
+        if (subjectOwner) {
+            // The subject side stores the relationship; the object side's attribute routes to it.
+            objectAttribute.relationshipStorage(
+                    subjectParticipant.objectClass().getObjectClassValue(), subjectAttribute.name());
+        } else if (objectOwner) {
+            // The object side stores the relationship; the subject side's attribute routes to it.
+            subjectAttribute.relationshipStorage(
+                    objectParticipant.objectClass().getObjectClassValue(), objectAttribute.name());
         }
     }
 

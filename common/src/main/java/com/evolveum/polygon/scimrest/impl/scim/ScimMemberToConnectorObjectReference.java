@@ -9,7 +9,9 @@ package com.evolveum.polygon.scimrest.impl.scim;
 import com.evolveum.polygon.conndev.json.JsonValueMapping;
 import com.evolveum.polygon.conndev.api.ContextLookup;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
+import org.identityconnectors.framework.common.objects.AttributeUtil;
 import org.identityconnectors.framework.common.objects.ConnectorObjectBuilder;
 import org.identityconnectors.framework.common.objects.ConnectorObjectReference;
 import org.identityconnectors.framework.common.objects.ObjectClass;
@@ -17,6 +19,8 @@ import org.identityconnectors.framework.common.objects.ObjectClass;
 import java.util.Set;
 
 public class ScimMemberToConnectorObjectReference implements JsonValueMapping {
+
+    private static final JsonNodeFactory FACTORY = new JsonNodeFactory();
 
     private final ContextLookup contextLookup;
     private final ObjectClass defaultObjectClass;
@@ -43,7 +47,23 @@ public class ScimMemberToConnectorObjectReference implements JsonValueMapping {
 
     @Override
     public JsonNode toWireValue(Object value) throws IllegalArgumentException {
-        return null;
+        // The SCIM reference value on the wire: {"value": "<uid>"} — the form a Group's
+        // 'members' list carries (RFC 7644; the write side of bug #12963). '$ref' is
+        // deliberately omitted: servers key members by 'value', and a synthesized $ref URL
+        // would only add server-specific interpretation.
+        if (value instanceof ConnectorObjectReference reference) {
+            var referenced = reference.getValue();
+            var uid = AttributeUtil.getUidAttribute(referenced.getAttributes());
+            if (uid == null) {
+                throw new IllegalArgumentException("Member reference requires a UID: " + referenced);
+            }
+            var node = FACTORY.objectNode();
+            node.put("value", uid.getUidValue());
+            return node;
+        }
+        throw new IllegalArgumentException(
+                "Expected a ConnectorObjectReference for the SCIM member value, got: "
+                        + (value == null ? "null" : value.getClass().getSimpleName()));
     }
 
     @Override

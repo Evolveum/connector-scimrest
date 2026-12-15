@@ -93,8 +93,9 @@ public final class ScimPatchOperations {
         var cfg = config != null ? config : Map.<String, PatchAttrConfig>of();
         for (var delta : deltas) {
             var mapping = resolveMapping(objectClass, delta.getName());
+            var shape = attributeShape(objectClass, delta.getName());
             var attrConfig = cfg.getOrDefault(delta.getName(), PatchAttrConfig.defaults());
-            for (var op : computeOps(delta, mapping, attrConfig)) {
+            for (var op : computeOps(delta, mapping, attrConfig, shape)) {
                 var n = Math.max(1, attrConfig.maxPerRequest());
                 if (op.op() == PatchOpType.REPLACE && valueCount(op.value()) > n) {
                     requests.add(List.of(new PatchOp(PatchOpType.REMOVE, op.path(), null)));
@@ -139,7 +140,7 @@ public final class ScimPatchOperations {
     }
 
     private static List<PatchOp> computeOps(AttributeDelta delta, ScimAttributeMapping mapping,
-                                             PatchAttrConfig attrConfig) {
+                                             PatchAttrConfig attrConfig, AttributeShape shape) {
         var path = mapping.scimPath();
         var ops = new ArrayList<PatchOp>();
         if (attrConfig.isPinned()) {
@@ -154,12 +155,11 @@ public final class ScimPatchOperations {
         } else {
             var toRemove = delta.getValuesToRemove();
             if (toRemove != null) {
-                ops.add(new PatchOp(PatchOpType.REMOVE, path,
-                        toRemove.isEmpty() ? null : toValueNode(mapping.wireValues(toRemove))));
+                ops.addAll(removeOps(path, toRemove, mapping, shape));
             }
             var toAdd = delta.getValuesToAdd();
             if (toAdd != null && !toAdd.isEmpty()) {
-                ops.add(new PatchOp(PatchOpType.ADD, path, toValueNode(mapping.wireValues(toAdd))));
+                ops.add(new PatchOp(PatchOpType.ADD, path, addValue(mapping.wireValues(toAdd), shape)));
             }
         }
         for (var op : ops) {
@@ -171,6 +171,93 @@ public final class ScimPatchOperations {
             }
         }
         return ops;
+    }
+
+    /**
+     * Builds the REMOVE operations for the values to remove. For a reference-typed attribute
+     * whose values serialize to reference-shaped wire values, the canonical RFC 7644
+     * filter-path form is rendered ({@code members[value eq "<id>"]}, one operation per
+     * value) — the form servers use to match individual members (bug #12963); anything else
+     * (empty removals = clear, non-reference values) falls back to the value-list removal.
+     */
+    private static List<PatchOp> removeOps(String path, List<Object> toRemove, ScimAttributeMapping mapping,
+                                           AttributeShape shape) {
+        if (toRemove.isEmpty()) {
+            return List.of(new PatchOp(PatchOpType.REMOVE, path, null));
+        }
+        var wire = mapping.wireValues(toRemove);
+        if (shape.referenceTyped()) {
+            var filtered = referenceRemoveOps(path, wire);
+            if (filtered != null) {
+                return filtered;
+            }
+        }
+        return List.of(new PatchOp(PatchOpType.REMOVE, path, toValueNode(wire)));
+    }
+
+    /**
+     * Renders the value of an ADD operation. For a reference-typed multi-valued attribute
+     * (a SCIM membership list) even a single value is carried as an array: RFC 7644 keeps
+     * multi-valued attribute values in arrays
+     * ({@code {"op":"add","path":"members","value":[{"value":"..."}]}}, bug #12963).
+     */
+    private static JsonNode addValue(List<JsonNode> wire, AttributeShape shape) {
+        var value = toValueNode(wire);
+        if (shape.referenceTyped() && shape.multiValued() && !value.isArray()) {
+            var array = FACTORY.arrayNode();
+            array.add(value);
+            return array;
+        }
+        return value;
+    }
+
+    /**
+     * Renders one filter-path REMOVE operation per reference value, or {@code null} when any
+     * value is not reference-shaped (a scalar/object value the {@code value eq} filter cannot
+     * match) — the caller then falls back to the value-list removal.
+     */
+    private static List<PatchOp> referenceRemoveOps(String path, List<JsonNode> wireValues) {
+        var ops = new ArrayList<PatchOp>();
+        for (var wire : wireValues) {
+            var id = referenceValueText(wire);
+            if (id == null) {
+                return null;
+            }
+            ops.add(new PatchOp(PatchOpType.REMOVE, path + "[value eq \"" + escapeFilterValue(id) + "\"]", null));
+        }
+        return ops;
+    }
+
+    /** The text of the reference value's {@code value} field — the member identifier a filter matches on — or {@code null} when not reference-shaped. */
+    private static String referenceValueText(JsonNode wire) {
+        if (wire instanceof ObjectNode object) {
+            var value = object.get("value");
+            if (value != null && value.isValueNode()) {
+                return value.asText();
+            }
+        }
+        return null;
+    }
+
+    /** Escapes a filter value for the {@code [value eq "..."]} path syntax (quote and backslash). */
+    private static String escapeFilterValue(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    /** The reference/multiplicity shape of an attribute, driving the PATCH value rendering. */
+    private record AttributeShape(boolean referenceTyped, boolean multiValued) {
+        static final AttributeShape PLAIN = new AttributeShape(false, false);
+    }
+
+    /** Whether the ConnId attribute is a reference attribute (its AttributeInfo carries reference metadata), and whether it is multi-valued. */
+    private static AttributeShape attributeShape(RestObjectClassDefinition objectClass, String connIdName) {
+        var definition = objectClass.attributeFromConnIdName(connIdName);
+        if (definition == null) {
+            return AttributeShape.PLAIN;
+        }
+        var info = definition.connId();
+        var referenceTyped = info.getReferencedObjectClassName() != null || info.getRoleInReference() != null;
+        return new AttributeShape(referenceTyped, info.isMultiValued());
     }
 
     private static ScimAttributeMapping resolveMapping(RestObjectClassDefinition objectClass, String connIdName) {

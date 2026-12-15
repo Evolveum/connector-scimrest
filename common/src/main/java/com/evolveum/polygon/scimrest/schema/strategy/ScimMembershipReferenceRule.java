@@ -98,6 +98,12 @@ public class ScimMembershipReferenceRule implements ScimAttributeMappingRule {
         reference.objectClass(groupOc);
         reference.subtype("_User_Group_Membership");
         reference.role(AttributeInfo.RoleInReference.SUBJECT);
+        // RFC 7644 keeps the membership link on the Group side: 'User.groups' is a view whose
+        // data is stored in 'Group.members' (the owner side of the relationship). Marking the
+        // storage side makes the connector framework transform 'groups' updates and creates
+        // into owner-side changes of each referenced group, instead of writing the read-only
+        // attribute back to /Users (bug #12963).
+        reference.relationshipStorage(groupOc, GROUP_MEMBERS_ATTR);
         attribute.scim().implementation(new ScimGroupToConnectorObjectReference(new ObjectClass(groupOc)));
     }
 

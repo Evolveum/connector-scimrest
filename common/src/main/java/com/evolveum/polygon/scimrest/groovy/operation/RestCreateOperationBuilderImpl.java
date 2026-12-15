@@ -282,16 +282,26 @@ public class RestCreateOperationBuilderImpl extends AbstractCreateOperationBuild
         @Override
         public Capability<Attribute, CreateOperationHandler> canHandle(Collection<Attribute> request, OperationOptions options) {
             if (supportedAttributes.isEmpty()) {
-                return new Capability<>(this, request);
+                // Relationship attributes stored on the owner side of their relationship are
+                // claimed by the relationship attribute create handlers (assigned after the
+                // object is created) — never serialized into this resource's create body.
+                return new Capability<>(this, request.stream()
+                        .filter(attr -> !isRelationshipRouted(attr.getName())).toList());
             }
             var handled = new ArrayList<Attribute>();
             for (var attr : request) {
                 var support = supportedAttributes.get(attr.getName());
-                if (support != null && support.isSupported(attr)) {
+                if (support != null && support.isSupported(attr) && !isRelationshipRouted(attr.getName())) {
                     handled.add(attr);
                 }
             }
             return new Capability<>(this, handled);
+        }
+
+        /** Whether the attribute stores its relationship data on the owner side (routed away from this endpoint). */
+        private boolean isRelationshipRouted(String attributeName) {
+            var definition = objectClass.attributeFromConnIdName(attributeName);
+            return definition != null && definition.relationshipStorage() != null;
         }
     }
 
